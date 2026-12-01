@@ -27,6 +27,10 @@ class NormalizedJob:
     employmentType: object
     source: str
     postingDate: datetime | None
+    portalUrl: object = None
+    directApplyUrl: object = None
+    isEasyApply: bool = False
+    isDirectApply: bool = False
 
     def as_dict(self) -> dict:
         return asdict(self)

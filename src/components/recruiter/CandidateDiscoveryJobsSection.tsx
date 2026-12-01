@@ -103,6 +103,9 @@ export const CandidateDiscoveryJobsSection = ({
   const [selectedVisaGrade, setSelectedVisaGrade] = useState("all");
   const [minScore, setMinScore] = useState<string>("all");
   const [h1bOnly, setH1bOnly] = useState<boolean>(false);
+  const [directOnly, setDirectOnly] = useState<boolean>(false);
+  const [excludeEasyApply, setExcludeEasyApply] = useState<boolean>(false);
+  const [experienceMatch, setExperienceMatch] = useState<"strict" | "all">("strict");
   const [selectedRestriction, setSelectedRestriction] = useState<string>("all");
   const [applicationStatus, setApplicationStatus] = useState<string>("NOT_APPLIED");
   const [selectedExperience, setSelectedExperience] = useState<string>("all");
@@ -179,6 +182,9 @@ export const CandidateDiscoveryJobsSection = ({
       if (selectedVisaGrade !== "all") params.visa_grade = selectedVisaGrade;
       if (minScore !== "all") params.min_score = Number(minScore);
       if (h1bOnly) params.h1b_only = true;
+      if (directOnly) params.direct_only = true;
+      if (excludeEasyApply) params.exclude_easy_apply = true;
+      params.experience_match = experienceMatch;
       if (selectedRestriction !== "all") params.restriction = selectedRestriction;
       if (discoveryTab === "dismissed") {
         params.status = "REJECTED";
@@ -206,7 +212,7 @@ export const CandidateDiscoveryJobsSection = ({
   }, [
     candidateId, discoveryTab, currentPage, pageSize, sortOrder, search,
     selectedRoles, selectedSource, selectedVisaGrade, minScore,
-    h1bOnly, selectedRestriction, applicationStatus, selectedExperience, fromDate, toDate, isRemote, toast
+    h1bOnly, directOnly, excludeEasyApply, experienceMatch, selectedRestriction, applicationStatus, selectedExperience, fromDate, toDate, isRemote, toast
   ]);
 
   useEffect(() => {
@@ -547,6 +553,9 @@ export const CandidateDiscoveryJobsSection = ({
     setSelectedVisaGrade("all");
     setMinScore("all");
     setH1bOnly(false);
+    setDirectOnly(false);
+    setExcludeEasyApply(false);
+    setExperienceMatch("strict");
     setSelectedRestriction("all");
     setApplicationStatus("NOT_APPLIED");
     setSelectedExperience("all");
@@ -963,6 +972,36 @@ export const CandidateDiscoveryJobsSection = ({
                 className={cn("h-7 text-[10px] rounded-lg px-2.5", isRemote === "true" ? "bg-primary text-primary-foreground font-bold" : "")}
               >
                 Remote Only
+              </Button>
+
+              {/* Direct Company Sites Only */}
+              <Button
+                variant={directOnly ? "default" : "outline"}
+                size="sm"
+                onClick={() => { setDirectOnly(!directOnly); setCurrentPage(1); }}
+                className={cn("h-7 text-[10px] rounded-lg px-2.5", directOnly ? "bg-emerald-600 hover:bg-emerald-700 text-white font-bold" : "")}
+              >
+                Direct Company Sites
+              </Button>
+
+              {/* Exclude Easy Apply */}
+              <Button
+                variant={excludeEasyApply ? "default" : "outline"}
+                size="sm"
+                onClick={() => { setExcludeEasyApply(!excludeEasyApply); setCurrentPage(1); }}
+                className={cn("h-7 text-[10px] rounded-lg px-2.5", excludeEasyApply ? "bg-slate-800 hover:bg-slate-900 text-white font-bold" : "")}
+              >
+                Hide Easy Apply
+              </Button>
+
+              {/* Experience Match Toggle */}
+              <Button
+                variant={experienceMatch === "strict" ? "default" : "outline"}
+                size="sm"
+                onClick={() => { setExperienceMatch(experienceMatch === "strict" ? "all" : "strict"); setCurrentPage(1); }}
+                className={cn("h-7 text-[10px] rounded-lg px-2.5", experienceMatch === "strict" ? "bg-indigo-600 hover:bg-indigo-700 text-white font-semibold" : "")}
+              >
+                {experienceMatch === "strict" ? "Match Candidate Exp: On" : "All Exp Levels"}
               </Button>
 
               {/* Clearance / Eligibility Filter */}

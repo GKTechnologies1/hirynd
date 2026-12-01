@@ -19,7 +19,10 @@ def clean_role_display(title: str) -> str:
         'qa': 'QA', 'sqa': 'SQA', 'ui': 'UI', 'ux': 'UX', 'ai': 'AI', 'ml': 'ML',
         'ai/ml': 'AI/ML', 'aws': 'AWS', 'devops': 'DevOps', 'it': 'IT', 'cisco': 'Cisco',
         'se': 'SE', 'sde': 'SDE', 'sre': 'SRE', 'sdn': 'SDN', 'bi': 'BI', 'etl': 'ETL',
-        'hcm': 'HCM', 'hr': 'HR', 'hris': 'HRIS', 'erp': 'ERP'
+        'hcm': 'HCM', 'hr': 'HR', 'hris': 'HRIS', 'erp': 'ERP', 'crm': 'CRM',
+        'otl': 'OTL', 'bip': 'BIP', 'oic': 'OIC', 'epm': 'EPM', 'scm': 'SCM',
+        'pos': 'POS', 'noc': 'NOC', 'sql': 'SQL', 'iot': 'IoT', 'ehr': 'EHR',
+        'edi': 'EDI', 'fhir': 'FHIR', 'hedis': 'HEDIS', 'sap': 'SAP',
     }
     formatted = []
     for w in words:

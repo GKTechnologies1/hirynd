@@ -369,6 +369,7 @@ export const candidatesApi = {
     return api.get('/candidates/', { params });
   },
   detail: (id: string, config?: any) => api.get(`/candidates/${id}/`, config),
+  update: (id: string, data: Record<string, any>) => api.patch(`/candidates/${id}/`, data),
   updateStatus: (id: string, status: string) => api.post(`/candidates/${id}/status/`, { status }),
   getIntake: (id: string, config?: any) => api.get(`/candidates/${id}/intake/`, config),
   interestedList: (search?: string) => api.get('/candidates/interested-candidates/', { params: search ? { search } : {} }),
@@ -384,14 +385,14 @@ export const candidatesApi = {
   reopenIntake: (id: string) => api.post(`/candidates/${id}/intake/reopen/`),
   getRoles: (id: string, config?: any) => api.get(`/candidates/${id}/roles/`, config),
   reopenRoles: (id: string) => api.post(`/candidates/${id}/roles/reopen/`),
-  addRole: (id: string, data: { role_title: string; description?: string; admin_note?: string; delete_proposed_role_id?: string }) =>
+  addRole: (id: string, data: { role_title: string; description?: string; admin_note?: string; delete_proposed_role_id?: string; candidate_confirmed?: boolean }) =>
     api.post(`/candidates/${id}/roles/add/`, data),
   confirmRoles: (id: string, data: Record<string, any>) =>
     api.post(`/candidates/${id}/roles/confirm/`, data),
   getProposedRoles: (id: string, config?: any) => api.get(`/candidates/${id}/roles/proposed/`, config),
   deleteProposedRole: (id: string, roleId: string) => api.delete(`/candidates/${id}/roles/proposed/${roleId}/`),
-  updateRole: (id: string, roleId: string, data: { role_title: string; description?: string }) =>
-    api.put(`/candidates/${id}/roles/${roleId}/update/`, data),
+  updateRole: (id: string, roleId: string, data: { role_title?: string; description?: string; candidate_confirmed?: boolean | null }) =>
+    api.patch(`/candidates/${id}/roles/${roleId}/update/`, data),
   deleteRole: (id: string, roleId: string) =>
     api.delete(`/candidates/${id}/roles/${roleId}/delete/`),
 
@@ -646,6 +647,7 @@ export const jobScraperApi = {
     api.post(`/admin/job-scraper/executions/${id}/assign/`, data),
   costReports: (params?: { date_from?: string; date_to?: string; portal?: string; role?: string; initiated_by?: string }) =>
     api.get('/admin/job-scraper/cost-reports/', { params }),
+  quota: () => api.get('/admin/job-scraper/quota/'),
 };
 
 // ─── Job Discovery (Dashboard A - Global View) ───
@@ -660,6 +662,9 @@ export const jobDiscoveryApi = {
     min_score?: number | string;
     max_score?: number | string;
     h1b_only?: boolean | string;
+    direct_only?: boolean | string;
+    exclude_easy_apply?: boolean | string;
+    experience?: string;
     review_status?: string;
     is_remote?: boolean | string;
     location?: string;
@@ -681,7 +686,8 @@ export const jobDiscoveryApi = {
 
 // ─── Recruiter Job Discovery (Dashboard B - Personalized View) ───
 export const recruiterJobDiscoveryApi = {
-  statistics: () => api.get('/recruiter/job-discovery/statistics/'),
+  statistics: (params?: { experience_match?: 'strict' | 'all' }) =>
+    api.get('/recruiter/job-discovery/statistics/', { params }),
   jobs: (params?: {
     search?: string;
     candidate_id?: string;
@@ -692,6 +698,10 @@ export const recruiterJobDiscoveryApi = {
     min_score?: number | string;
     max_score?: number | string;
     h1b_only?: boolean | string;
+    direct_only?: boolean | string;
+    exclude_easy_apply?: boolean | string;
+    experience_match?: 'strict' | 'all';
+    experience?: string;
     is_remote?: boolean | string;
     location?: string;
     restriction?: string;

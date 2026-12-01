@@ -96,6 +96,8 @@ export const AdminJobDiscoveryPage = () => {
   const [toDate, setToDate] = useState("");
   const [minScore, setMinScore] = useState<string>("all");
   const [h1bOnly, setH1bOnly] = useState<boolean>(false);
+  const [directOnly, setDirectOnly] = useState<boolean>(false);
+  const [excludeEasyApply, setExcludeEasyApply] = useState<boolean>(false);
   const [selectedStatus, setSelectedStatus] = useState("all");
   const [selectedRestriction, setSelectedRestriction] = useState<string>("all");
   const [selectedExperience, setSelectedExperience] = useState<string>("all");
@@ -170,6 +172,8 @@ export const AdminJobDiscoveryPage = () => {
       if (toDate) params.date_to = toDate;
       if (minScore !== "all") params.min_score = Number(minScore);
       if (h1bOnly) params.h1b_only = true;
+      if (directOnly) params.direct_only = true;
+      if (excludeEasyApply) params.exclude_easy_apply = true;
       if (selectedStatus !== "all") {
         params.review_status = selectedStatus;
       } else {
@@ -195,7 +199,7 @@ export const AdminJobDiscoveryPage = () => {
     }
   }, [
     currentPage, pageSize, sortOrder, debouncedSearch, selectedRoles, selectedCompany,
-    selectedSource, selectedVisaGrade, fromDate, toDate, minScore, h1bOnly, selectedStatus, selectedRestriction, selectedExperience, isRemote, toast
+    selectedSource, selectedVisaGrade, fromDate, toDate, minScore, h1bOnly, directOnly, excludeEasyApply, selectedStatus, selectedRestriction, selectedExperience, isRemote, toast
   ]);
 
   useEffect(() => {
@@ -247,6 +251,8 @@ export const AdminJobDiscoveryPage = () => {
     setToDate("");
     setMinScore("all");
     setH1bOnly(false);
+    setDirectOnly(false);
+    setExcludeEasyApply(false);
     setSelectedStatus("all");
     setSelectedRestriction("all");
     setSelectedExperience("all");
@@ -512,6 +518,26 @@ export const AdminJobDiscoveryPage = () => {
                 className="h-7 text-xs rounded-full px-3"
               >
                 Remote Only
+              </Button>
+
+              {/* Direct Company Sites Toggle */}
+              <Button
+                variant={directOnly ? "default" : "outline"}
+                size="sm"
+                onClick={() => { setDirectOnly(!directOnly); setCurrentPage(1); }}
+                className={cn("h-7 text-xs rounded-full px-3", directOnly ? "bg-emerald-600 hover:bg-emerald-700 text-white" : "")}
+              >
+                Direct Company Sites
+              </Button>
+
+              {/* Exclude Easy Apply Toggle */}
+              <Button
+                variant={excludeEasyApply ? "default" : "outline"}
+                size="sm"
+                onClick={() => { setExcludeEasyApply(!excludeEasyApply); setCurrentPage(1); }}
+                className={cn("h-7 text-xs rounded-full px-3", excludeEasyApply ? "bg-slate-800 hover:bg-slate-900 text-white" : "")}
+              >
+                Hide Easy Apply
               </Button>
 
               {/* Clearance & Eligibility Filter */}

@@ -281,6 +281,23 @@ def detect_job_experience(
 
     # 2. If explicit numeric requirements found in description
     if detected_min is not None:
+        is_intern_role = bool(INTERN_TITLE_PATTERN.search(clean_title)) or bool(INTERN_DESC_ROLE_PATTERN.search(clean_text))
+        # Enforce title seniority floors when descriptions understate experience
+        # (e.g., "Principal Workday Developer" mentioning "3+ years in ERP")
+        if not is_intern_role:
+            if LEVEL_4_LEAD_PATTERN.search(clean_title) and detected_min < 8.0:
+                detected_min = 8.0
+                if detected_max is not None and detected_max < 8.0:
+                    detected_max = None
+                source = "title+description"
+                evidence = f"Leadership/Principal title floor (8+ yrs) applied; JD snippet: {evidence}"
+            elif LEVEL_3_SENIOR_PATTERN.search(clean_title) and detected_min < 5.0:
+                detected_min = 5.0
+                if detected_max is not None and detected_max < 5.0:
+                    detected_max = None
+                source = "title+description"
+                evidence = f"Senior title floor (5+ yrs) applied; JD snippet: {evidence}"
+
         tier = map_years_to_tier(
             min_yrs=detected_min,
             max_yrs=detected_max,
@@ -442,3 +459,115 @@ def filter_jobs_by_experience(qs, exp_val: Optional[str]):
         for p in parts:
             q |= Q(experience_level__icontains=p) | Q(experience_raw__icontains=p)
         return qs.filter(q)
+
+
+def parse_candidate_experience_years(val: Any) -> Optional[float]:
+    """
+    Parses a candidate's stated experience (int, float, or string like '3', '3+', '2-4 years')
+    into a numeric float. Returns upper bound for ranges (e.g. '2-4' -> 4.0) so valid
+    mid-range roles are not unnecessarily excluded.
+    """
+    if val is None or val == "":
+        return None
+    if isinstance(val, (int, float)):
+        num = float(val)
+        return num if 0 <= num <= 40 else None
+
+    s = str(val).strip()
+    if not s:
+        return None
+
+    range_m = re.search(r'(\d+(?:\.\d+)?)\s*(?:-|to|–|—)\s*(\d+(?:\.\d+)?)', s, re.IGNORECASE)
+    if range_m:
+        low = float(range_m.group(1))
+        high = float(range_m.group(2))
+        num = max(low, high)
+        return num if 0 <= num <= 40 else None
+
+    single_m = re.search(r'(\d+(?:\.\d+)?)', s)
+    if single_m:
+        num = float(single_m.group(1))
+        return num if 0 <= num <= 40 else None
+    return None
+
+
+def compute_max_allowed_years(candidate_years: Optional[float]) -> Optional[float]:
+    """
+    Computes the maximum job min_years compatible with a candidate's experience.
+    - 0–1 yrs -> up to 2 yrs (blocks Senior 5+ and Lead/Principal 8+)
+    - 1–4.9 yrs -> candidate_years + 1.0 (e.g. 3 yrs -> 4.0, blocking Senior 5+ & Lead 8+)
+    - 5+ yrs -> candidate_years + 2.0
+    Returns None when candidate_years is None (no restriction).
+    """
+    if candidate_years is None:
+        return None
+    if candidate_years <= 1.0:
+        return 2.0
+    if candidate_years < 5.0:
+        return candidate_years + 1.0
+    return candidate_years + 2.0
+
+
+def build_candidate_experience_exclude_q(candidate_years: Optional[float]):
+    """
+    Returns a Django Q object identifying DiscoveredJob rows that are TOO SENIOR
+    for a candidate with `candidate_years` experience, or None if unrestricted.
+    Used by `.exclude(q)` on DiscoveredJob querysets.
+    """
+    from django.db.models import Q
+
+    max_allowed = compute_max_allowed_years(candidate_years)
+    if max_allowed is None:
+        return None
+
+    excl = Q(experience_min_years__gt=max_allowed)
+    if max_allowed < 5.0:
+        excl |= Q(experience_level__in=[TIER_5_PLUS, TIER_10_PLUS, TIER_SENIOR, TIER_LEAD_STAFF])
+        excl |= Q(
+            title__iregex=r'\b(senior|sr\.?|principal|architect|director|vp|vice\s+president|chief|staff|tech\s+lead|team\s+lead|(?:engineer|developer|analyst)\s+iii|level\s+3)\b'
+        )
+    elif max_allowed < 8.0:
+        excl |= Q(experience_level=TIER_10_PLUS)
+        excl |= Q(title__iregex=r'\b(principal|director|vp|vice\s+president|chief)\b')
+        if max_allowed < 7.0:
+            excl |= Q(experience_level=TIER_LEAD_STAFF)
+            excl |= Q(title__iregex=r'\b(architect|staff|tech\s+lead|team\s+lead|(?:engineer|developer)\s+(?:iv|v)|level\s+[45])\b')
+    return excl
+
+
+def is_job_compatible_with_candidate(job: Any, candidate_years: Optional[float]) -> bool:
+    """
+    In-memory equivalent of `build_candidate_experience_exclude_q` for matching a
+    single DiscoveredJob against a candidate's experience years.
+    """
+    max_allowed = compute_max_allowed_years(candidate_years)
+    if max_allowed is None:
+        return True
+
+    job_min = getattr(job, 'experience_min_years', None)
+    if job_min is not None:
+        try:
+            if float(job_min) > max_allowed:
+                return False
+        except (TypeError, ValueError):
+            pass
+
+    title_lower = (getattr(job, 'title', '') or '').lower()
+    exp_level = getattr(job, 'experience_level', '') or ''
+
+    if max_allowed < 5.0:
+        if exp_level in (TIER_5_PLUS, TIER_10_PLUS, TIER_SENIOR, TIER_LEAD_STAFF):
+            return False
+        if LEVEL_4_LEAD_PATTERN.search(title_lower) or LEVEL_3_SENIOR_PATTERN.search(title_lower):
+            return False
+    elif max_allowed < 8.0:
+        if exp_level == TIER_10_PLUS:
+            return False
+        if re.search(r'\b(principal|director|vp|vice\s+president|chief)\b', title_lower):
+            return False
+        if max_allowed < 7.0 and (
+            exp_level == TIER_LEAD_STAFF or LEVEL_4_LEAD_PATTERN.search(title_lower)
+        ):
+            return False
+
+    return True

@@ -216,11 +216,12 @@ class DiscoveredJobListSerializer(serializers.ModelSerializer):
         model = DiscoveredJob
         fields = [
             'id', 'job_id', 'title', 'company_name', 'company_name_norm', 'target_role',
-            'job_url', 'job_description', 'location_raw', 'city', 'state', 'state_code', 'country',
+            'job_url', 'portal_url', 'direct_apply_url', 'is_easy_apply', 'is_direct_apply',
+            'job_description', 'location_raw', 'city', 'state', 'state_code', 'country',
             'is_remote', 'is_hybrid', 'salary_min', 'salary_max', 'salary_currency',
             'salary_period', 'salary_raw', 'employment_type', 'experience_level',
             'experience_min_years', 'experience_max_years', 'experience_raw',
-            'source_portal', 'date_posted', 'job_url', 'review_status',
+            'source_portal', 'date_posted', 'review_status',
             'is_duplicate', 'canonical_job_id', 'reviewed_by_email',
             'reviewed_at', 'created_at',
             # Visa Intelligence fields
@@ -252,7 +253,8 @@ class DiscoveredJobDetailSerializer(serializers.ModelSerializer):
         model = DiscoveredJob
         fields = [
             'id', 'job_id', 'content_hash', 'title', 'company_name', 'company_name_norm',
-            'target_role', 'job_url', 'job_description', 'location_raw', 'city',
+            'target_role', 'job_url', 'portal_url', 'direct_apply_url',
+            'is_easy_apply', 'is_direct_apply', 'job_description', 'location_raw', 'city',
             'state', 'state_code', 'country', 'is_remote', 'is_hybrid',
             'salary_min', 'salary_max', 'salary_currency', 'salary_period', 'salary_raw',
             'employment_type', 'experience_level', 'experience_min_years', 'experience_max_years', 'experience_raw',

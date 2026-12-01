@@ -19,10 +19,11 @@ SUPPORTED_SITES = (
 )
 
 # Boards with their own actor and parser (see build_input() in scraper/job_scraper.py).
-DEDICATED_SITES = ('dice', 'monster', 'careerbuilder', 'ziprecruiter', 'jobright')
+DEDICATED_SITES = ('dice', 'monster', 'careerbuilder', 'ziprecruiter', 'jobright', 'ats_direct')
 
-# Default board list: the client's required boards first, then the optional remote boards.
+# Default board list: direct career sites first, then client's required boards, then optional remote boards.
 SOURCES = (
+    'ats_direct',
     'linkedin',
     'indeed',
     'glassdoor',

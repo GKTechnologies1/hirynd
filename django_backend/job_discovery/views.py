@@ -132,7 +132,7 @@ def run_scraper(request):
 
     roles_data = serializer.validated_data['roles']
     sources_data = serializer.validated_data.get('sources') or [
-        'linkedin', 'indeed', 'glassdoor', 'dice'
+        'ats_direct', 'linkedin', 'indeed', 'glassdoor', 'dice'
     ]
     companies_data = serializer.validated_data.get('companies') or []
     mode = serializer.validated_data.get('mode', 'VISA_FILTERED' if companies_data else 'STANDARD')
@@ -542,6 +542,12 @@ def list_discovered_jobs(request):
     exp_filter = request.GET.get('experience') or request.GET.get('experience_level') or request.GET.get('experience_required')
     if exp_filter:
         qs = filter_jobs_by_experience(qs, exp_filter)
+
+    # Direct Company Site & Easy Apply filters
+    if request.GET.get('direct_only', '').lower() == 'true':
+        qs = qs.filter(Q(is_direct_apply=True) | (Q(direct_apply_url__isnull=False) & ~Q(direct_apply_url='')))
+    if request.GET.get('exclude_easy_apply', '').lower() == 'true':
+        qs = qs.filter(is_easy_apply=False)
 
     # Clearance and eligibility restrictions filter
     restriction = request.GET.get('restriction', '').strip()
@@ -1549,5 +1555,92 @@ def delete_employer_contact(request, company_id, contact_id):
 
     contact.delete()
     return Response({'status': 'success', 'message': 'Contact deleted successfully'})
+
+
+@api_view(['GET'])
+@permission_classes([IsApproved, IsAdmin])
+def get_apify_quota_status(request):
+    """
+    GET /api/admin/job-scraper/quota/
+    Returns current Apify monthly usage & remaining quota (cached for 60 seconds).
+    """
+    import os
+    import requests as http_requests
+    from django.core.cache import cache
+    from .core import conf
+
+    cache_key = 'apify_quota_status_v1'
+    cached = cache.get(cache_key)
+    if cached is not None:
+        return Response(cached)
+
+    token = getattr(conf, 'get_apify_token', lambda: None)()
+    if not token:
+        token = os.getenv('APIFY_API_TOKEN', '').strip().strip('"\'')
+
+    if not token:
+        payload = {
+            'configured': False,
+            'exceeded': False,
+            'monthly_limit_usd': 0.0,
+            'monthly_used_usd': 0.0,
+            'remaining_usd': 0.0,
+            'message': 'APIFY_API_TOKEN not configured; ATS Direct free scraping remains active.',
+        }
+        cache.set(cache_key, payload, 60)
+        return Response(payload)
+
+    try:
+        resp = http_requests.get(
+            f'https://api.apify.com/v2/users/me/limits?token={token}',
+            timeout=5,
+        )
+        if resp.status_code != 200:
+            payload = {
+                'configured': True,
+                'exceeded': False,
+                'monthly_limit_usd': None,
+                'monthly_used_usd': None,
+                'remaining_usd': None,
+                'error': f'Apify status HTTP {resp.status_code}',
+            }
+            cache.set(cache_key, payload, 30)
+            return Response(payload)
+
+        data = resp.json().get('data') or {}
+        limits = data.get('limits') or {}
+        current = data.get('current') or {}
+        cycle = data.get('monthlyUsageCycle') or {}
+        limit_usd = float(limits.get('maxMonthlyUsageUsd') or 0.0)
+        used_usd = float(current.get('monthlyUsageUsd') or 0.0)
+        remaining_usd = round(max(0.0, limit_usd - used_usd), 2)
+        exceeded = bool(limit_usd > 0 and used_usd >= limit_usd)
+
+        payload = {
+            'configured': True,
+            'exceeded': exceeded,
+            'monthly_limit_usd': round(limit_usd, 2),
+            'monthly_used_usd': round(used_usd, 2),
+            'remaining_usd': remaining_usd,
+            'cycle_end_at': cycle.get('endAt'),
+            'message': (
+                f'Apify monthly cap reached (${used_usd:.2f} / ${limit_usd:.2f}). Increase your plan limit or use Direct ATS scraping.'
+                if exceeded else
+                f'Apify quota healthy: ${remaining_usd:.2f} remaining of ${limit_usd:.2f}.'
+            ),
+        }
+        cache.set(cache_key, payload, 60)
+        return Response(payload)
+    except Exception as exc:
+        logger.warning(f"[JobScraper] Quota check failed: {exc}")
+        return Response({
+            'configured': True,
+            'exceeded': False,
+            'monthly_limit_usd': None,
+            'monthly_used_usd': None,
+            'remaining_usd': None,
+            'error': 'Unable to verify Apify quota right now.',
+        })
+
 
 

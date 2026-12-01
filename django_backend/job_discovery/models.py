@@ -68,6 +68,10 @@ class DiscoveredJob(models.Model):
     target_role = models.CharField(max_length=150, db_index=True)
 
     job_url = models.TextField(blank=True, null=True)
+    portal_url = models.TextField(blank=True, null=True)
+    direct_apply_url = models.TextField(blank=True, null=True)
+    is_easy_apply = models.BooleanField(default=False, db_index=True)
+    is_direct_apply = models.BooleanField(default=False, db_index=True)
     job_description = models.TextField(blank=True, null=True)
 
     location_raw = models.CharField(max_length=300, blank=True, null=True)

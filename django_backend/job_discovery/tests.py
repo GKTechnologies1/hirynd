@@ -880,3 +880,201 @@ class JobDiscoveryTestSuite(TestCase):
         job.refresh_from_db()
         self.assertEqual(job.experience_level, '3+ Years')
 
+
+class BugfixRegressionTests(TestCase):
+    """Regression tests for Recruiter scoping/403 fix, direct URL priority, seniority floor, and truncation safety."""
+
+    def setUp(self):
+        self.client = APIClient()
+        self.recruiter = User.objects.create_user(
+            email='recruiter_bugfix@hyrind.com',
+            password='password123',
+            role='recruiter',
+            approval_status='approved',
+        )
+        self.cand_user = User.objects.create_user(
+            email='cand_bugfix@hyrind.com',
+            password='password123',
+            role='candidate',
+            approval_status='approved',
+        )
+        self.candidate = Candidate.objects.create(
+            user=self.cand_user,
+            status='active_marketing',
+            desired_years_of_experience=3,
+        )
+        RecruiterAssignment.objects.create(
+            candidate=self.candidate,
+            recruiter=self.recruiter,
+            role_type='primary',
+            is_active=True,
+        )
+        # Numbered Oracle HCM role + Workday role
+        RoleSuggestion.objects.create(
+            candidate=self.candidate,
+            role_title='8. Oracle Hcm Reporting And Extracts Developer',
+            candidate_confirmed=True,
+        )
+        RoleSuggestion.objects.create(
+            candidate=self.candidate,
+            role_title='Workday Integration Consultant',
+            candidate_confirmed=True,
+        )
+
+    def test_explicit_recruiter_job_assignment_bypasses_403_and_assigns_candidate(self):
+        from job_discovery.models import RecruiterJobAssignment
+
+        assigned_job = DiscoveredJob.objects.create(
+            job_id='wd_assigned_1',
+            content_hash='wd_assigned_hash_1',
+            title='Workday Functional Analyst',
+            company_name='Acme Cloud',
+            target_role='workday',
+            experience_level='2–5 Years',
+            experience_min_years=2,
+            source_portal='linkedin',
+            job_url='https://careers.acmecloud.com/jobs/123',
+            direct_apply_url='https://careers.acmecloud.com/jobs/123',
+            is_direct_apply=True,
+        )
+        RecruiterJobAssignment.objects.create(
+            job=assigned_job,
+            recruiter=self.recruiter,
+        )
+        unrelated_job = DiscoveredJob.objects.create(
+            job_id='unrelated_1',
+            content_hash='unrelated_hash_1',
+            title='Registered ICU Nurse',
+            company_name='Hospital',
+            target_role='Registered Nurse',
+            source_portal='indeed',
+        )
+
+        self.client.force_authenticate(user=self.recruiter)
+
+        # Detail endpoint should return 200 (was 403 before)
+        res_ok = self.client.get(f'/api/recruiter/job-discovery/jobs/{assigned_job.id}/')
+        self.assertEqual(res_ok.status_code, status.HTTP_200_OK)
+        self.assertTrue(len(res_ok.data['matching_candidates']) >= 1)
+        self.assertEqual(res_ok.data['matching_candidates'][0]['id'], str(self.candidate.id))
+
+        # Unrelated job must still be 403
+        res_forbidden = self.client.get(f'/api/recruiter/job-discovery/jobs/{unrelated_job.id}/')
+        self.assertEqual(res_forbidden.status_code, status.HTTP_403_FORBIDDEN)
+
+        # Listing should match the Workday candidate instead of "Unassigned"
+        res_list = self.client.get('/api/recruiter/job-discovery/jobs/')
+        self.assertEqual(res_list.status_code, status.HTTP_200_OK)
+        ids = [str(r['id']) for r in res_list.data['results']]
+        self.assertIn(str(assigned_job.id), ids)
+        matched_row = next(r for r in res_list.data['results'] if str(r['id']) == str(assigned_job.id))
+        self.assertIsNotNone(matched_row['candidate'])
+
+    def test_experience_floor_and_over_senior_filtering(self):
+        from job_discovery.services.experience_detector import detect_job_experience
+
+        # Principal job mentioning "3+ years" must get 8+ years floor
+        det = detect_job_experience(
+            'Looking for 3+ years of Workday experience.',
+            title='Principal Workday Developer',
+        )
+        self.assertIsNotNone(det)
+        self.assertGreaterEqual(det['min_years'], 8)
+
+        junior_ok_job = DiscoveredJob.objects.create(
+            job_id='oracle_mid_1',
+            content_hash='oracle_mid_hash_1',
+            title='Oracle Fusion HCM Specialist',
+            company_name='MidCorp',
+            target_role='Oracle HCM',
+            experience_level='2–5 Years',
+            experience_min_years=2,
+            source_portal='indeed',
+        )
+        principal_job = DiscoveredJob.objects.create(
+            job_id='oracle_prin_1',
+            content_hash='oracle_prin_hash_1',
+            title='Principal Workday Developer',
+            company_name='BigCorp',
+            target_role='workday',
+            experience_level='8+ Years',
+            experience_min_years=8,
+            source_portal='linkedin',
+        )
+
+        self.client.force_authenticate(user=self.recruiter)
+
+        # Default strict mode hides Principal Workday Developer for 3-yr candidate, shows mid-level Oracle HCM
+        res_strict = self.client.get('/api/recruiter/job-discovery/jobs/')
+        self.assertEqual(res_strict.status_code, status.HTTP_200_OK)
+        strict_ids = [str(r['id']) for r in res_strict.data['results']]
+        self.assertIn(str(junior_ok_job.id), strict_ids)
+        self.assertNotIn(str(principal_job.id), strict_ids)
+
+        # Relaxed experience_match=all reveals Principal job
+        res_all = self.client.get('/api/recruiter/job-discovery/jobs/?experience_match=all')
+        self.assertEqual(res_all.status_code, status.HTTP_200_OK)
+        all_ids = [str(r['id']) for r in res_all.data['results']]
+        self.assertIn(str(principal_job.id), all_ids)
+
+    def test_direct_url_priority_and_truncation_safety(self):
+        from job_discovery.scraper.parser_utils import resolve_application_urls
+        from job_discovery.scraper.job_parser import NormalizedJob
+        from job_discovery.services.scraper_engine import upsert_scraped_job
+        from job_discovery.models import ScraperExecution
+
+        # Portal Easy Apply without external link
+        res1 = resolve_application_urls(
+            'https://www.linkedin.com/jobs/view/999',
+            easy_apply=True,
+        )
+        self.assertFalse(res1['is_direct_apply'])
+        self.assertTrue(res1['is_easy_apply'])
+        self.assertEqual(res1['job_url'], 'https://www.linkedin.com/jobs/view/999')
+
+        # External company ATS URL overrides portal URL
+        res2 = resolve_application_urls(
+            'https://www.indeed.com/viewjob?jk=abc',
+            direct_url='https://boards.greenhouse.io/acme/jobs/555',
+            easy_apply=True,
+        )
+        self.assertTrue(res2['is_direct_apply'])
+        self.assertEqual(res2['job_url'], 'https://boards.greenhouse.io/acme/jobs/555')
+        self.assertEqual(res2['portal_url'], 'https://www.indeed.com/viewjob?jk=abc')
+
+        # Over-long title >300 chars and company >255 chars must truncate safely without DataError
+        exec_obj = ScraperExecution.objects.create(status='running', trigger_type='manual')
+        long_job = NormalizedJob(
+            jobId='long_999',
+            contentHash='long_hash_999',
+            title='Senior Workday ' * 30,  # >400 chars
+            companyName='Very Long Company Name ' * 20,  # >400 chars
+            companyNameNorm='verylongcompany',
+            jobUrl='https://boards.greenhouse.io/acme/jobs/555',
+            jobDescription='Workday implementation role',
+            locationRaw='Remote, US',
+            city=None,
+            state=None,
+            stateCode=None,
+            isRemote=True,
+            isHybrid=False,
+            salaryMin=None,
+            salaryMax=None,
+            salaryPeriod=None,
+            salaryPresent=False,
+            employmentType='full-time',
+            source='linkedin',
+            postingDate=None,
+            portalUrl='https://www.linkedin.com/jobs/view/long_999',
+            directApplyUrl='https://boards.greenhouse.io/acme/jobs/555',
+            isDirectApply=True,
+            isEasyApply=False,
+        )
+        outcome = upsert_scraped_job(long_job, target_role='Workday Developer', execution=exec_obj)
+        self.assertEqual(outcome, 'inserted')
+        saved = DiscoveredJob.objects.get(job_id='long_999')
+        self.assertLessEqual(len(saved.title), 300)
+        self.assertTrue(saved.is_direct_apply)
+        self.assertEqual(saved.direct_apply_url, 'https://boards.greenhouse.io/acme/jobs/555')
+
+

@@ -85,6 +85,9 @@ export const RecruiterJobDiscoveryPage = () => {
   const [toDate, setToDate] = useState("");
   const [minScore, setMinScore] = useState<string>("all");
   const [h1bOnly, setH1bOnly] = useState<boolean>(false);
+  const [directOnly, setDirectOnly] = useState<boolean>(false);
+  const [excludeEasyApply, setExcludeEasyApply] = useState<boolean>(false);
+  const [experienceMatch, setExperienceMatch] = useState<"strict" | "all">("strict");
   const [selectedRestriction, setSelectedRestriction] = useState<string>("all");
   const [applicationStatus, setApplicationStatus] = useState<string>("NOT_APPLIED");
   const [selectedExperience, setSelectedExperience] = useState<string>("all");
@@ -109,6 +112,7 @@ export const RecruiterJobDiscoveryPage = () => {
   // Apply for this Confirmation Modal state
   const [confirmApplyModalOpen, setConfirmApplyModalOpen] = useState(false);
   const [targetJobForConfirmApply, setTargetJobForConfirmApply] = useState<any>(null);
+  const [overrideCandidateId, setOverrideCandidateId] = useState<string>("");
   const [applyNotes, setApplyNotes] = useState<string>("");
   const [submittingApply, setSubmittingApply] = useState<boolean>(false);
 
@@ -121,12 +125,14 @@ export const RecruiterJobDiscoveryPage = () => {
 
   const handleApplyForThis = (job: any) => {
     // 1. Open external application in a new tab
-    if (job.job_url) {
-      window.open(safeUrl(job.job_url), "_blank", "noopener,noreferrer");
+    const applyHref = job.direct_apply_url || job.job_url;
+    if (applyHref) {
+      window.open(safeUrl(applyHref), "_blank", "noopener,noreferrer");
     }
 
     // 2. Open confirmation modal on this page
     setTargetJobForConfirmApply(job);
+    setOverrideCandidateId(job.candidate?.id || job.candidate_id || (filterOptions.candidates.length === 1 ? filterOptions.candidates[0].id : ""));
     setApplyNotes("");
     setConfirmApplyModalOpen(true);
   };
@@ -134,11 +140,11 @@ export const RecruiterJobDiscoveryPage = () => {
   const handleConfirmApply = async () => {
     if (!targetJobForConfirmApply) return;
 
-    const candId = targetJobForConfirmApply.candidate?.id || targetJobForConfirmApply.candidate_id;
+    const candId = targetJobForConfirmApply.candidate?.id || targetJobForConfirmApply.candidate_id || overrideCandidateId;
     if (!candId) {
       toast({
         title: "Candidate Required",
-        description: "No candidate associated with this opportunity.",
+        description: "Please select which assigned candidate this application is for.",
         variant: "destructive",
       });
       return;
@@ -308,12 +314,12 @@ export const RecruiterJobDiscoveryPage = () => {
   // Fetch recruiter statistics
   const fetchStats = useCallback(async () => {
     try {
-      const res = await recruiterJobDiscoveryApi.statistics();
+      const res = await recruiterJobDiscoveryApi.statistics({ experience_match: experienceMatch });
       setStats(res.data);
     } catch (err) {
       console.warn("Failed to load recruiter stats:", err);
     }
-  }, []);
+  }, [experienceMatch]);
 
   // Fetch recruiter filters
   const fetchFilters = useCallback(async () => {
@@ -359,6 +365,9 @@ export const RecruiterJobDiscoveryPage = () => {
       if (toDate) params.date_to = toDate;
       if (minScore !== "all") params.min_score = Number(minScore);
       if (h1bOnly) params.h1b_only = true;
+      if (directOnly) params.direct_only = true;
+      if (excludeEasyApply) params.exclude_easy_apply = true;
+      params.experience_match = experienceMatch;
       if (selectedRestriction !== "all") params.restriction = selectedRestriction;
       if (selectedExperience !== "all") params.experience = selectedExperience;
       if (isRemote !== "all") params.is_remote = isRemote === "true";
@@ -381,7 +390,8 @@ export const RecruiterJobDiscoveryPage = () => {
     }
   }, [
     currentPage, pageSize, sortOrder, debouncedSearch, selectedCandidate,
-    selectedRoles, selectedSource, selectedVisaGrade, fromDate, toDate, minScore, h1bOnly, selectedRestriction, applicationStatus, selectedExperience, isRemote, toast
+    selectedRoles, selectedSource, selectedVisaGrade, fromDate, toDate, minScore,
+    h1bOnly, directOnly, excludeEasyApply, experienceMatch, selectedRestriction, applicationStatus, selectedExperience, isRemote, toast
   ]);
 
   useEffect(() => {
@@ -433,6 +443,9 @@ export const RecruiterJobDiscoveryPage = () => {
     setToDate("");
     setMinScore("all");
     setH1bOnly(false);
+    setDirectOnly(false);
+    setExcludeEasyApply(false);
+    setExperienceMatch("strict");
     setSelectedRestriction("all");
     setApplicationStatus("NOT_APPLIED");
     setSelectedExperience("all");
@@ -673,6 +686,37 @@ export const RecruiterJobDiscoveryPage = () => {
                 Remote Only
               </Button>
 
+              {/* Direct Company Sites Toggle */}
+              <Button
+                variant={directOnly ? "default" : "outline"}
+                size="sm"
+                onClick={() => { setDirectOnly(!directOnly); setCurrentPage(1); }}
+                className={cn("h-7 text-xs rounded-full px-3", directOnly ? "bg-emerald-600 hover:bg-emerald-700 text-white font-bold" : "")}
+              >
+                Direct Company Sites Only
+              </Button>
+
+              {/* Exclude Easy Apply Toggle */}
+              <Button
+                variant={excludeEasyApply ? "default" : "outline"}
+                size="sm"
+                onClick={() => { setExcludeEasyApply(!excludeEasyApply); setCurrentPage(1); }}
+                className={cn("h-7 text-xs rounded-full px-3", excludeEasyApply ? "bg-slate-800 hover:bg-slate-900 text-white font-bold" : "")}
+              >
+                Hide Easy Apply
+              </Button>
+
+              {/* Experience Match Toggle */}
+              <Button
+                variant={experienceMatch === "strict" ? "default" : "outline"}
+                size="sm"
+                onClick={() => { setExperienceMatch(experienceMatch === "strict" ? "all" : "strict"); setCurrentPage(1); }}
+                className={cn("h-7 text-xs rounded-full px-3", experienceMatch === "strict" ? "bg-indigo-600 hover:bg-indigo-700 text-white font-semibold" : "")}
+                title="When active, hides jobs whose required years exceed candidate experience"
+              >
+                {experienceMatch === "strict" ? "Match Candidate Experience: On" : "All Experience Levels"}
+              </Button>
+
               {/* Clearance Filter */}
               <div className="flex items-center gap-1.5 ml-1">
                 <span className="text-slate-500 font-medium whitespace-nowrap text-xs">Clearance:</span>
@@ -844,6 +888,16 @@ export const RecruiterJobDiscoveryPage = () => {
                             <span className="text-slate-600 font-medium text-[11px] truncate max-w-[140px]">
                               {job.company_name}
                             </span>
+                            {job.is_direct_apply && (
+                              <Badge variant="outline" className="text-[9px] px-1.5 py-0 bg-emerald-50 text-emerald-700 border-emerald-200 font-semibold">
+                                Direct Site
+                              </Badge>
+                            )}
+                            {job.is_easy_apply && (
+                              <Badge variant="outline" className="text-[9px] px-1.5 py-0 bg-amber-50 text-amber-700 border-amber-200 font-medium">
+                                Easy Apply
+                              </Badge>
+                            )}
                             {job.detected_restrictions && job.detected_restrictions.length > 0 && (
                               <JobRestrictionBadges restrictions={job.detected_restrictions} compact />
                             )}
@@ -1144,31 +1198,53 @@ export const RecruiterJobDiscoveryPage = () => {
                 {/* External Application Link Bar */}
                 <div className="p-3 bg-slate-50 rounded-lg border border-slate-200 flex flex-col sm:flex-row items-center justify-between gap-3">
                   <div className="space-y-0.5 w-full sm:w-auto">
-                    <span className="font-semibold text-slate-800 text-xs block">Job Application URL:</span>
+                    <div className="flex items-center gap-2">
+                      <span className="font-semibold text-slate-800 text-xs">Job Application URL:</span>
+                      {selectedJob.is_direct_apply && (
+                        <Badge variant="outline" className="text-[9px] px-1.5 py-0 bg-emerald-50 text-emerald-700 border-emerald-200 font-semibold">
+                          Direct Company Career Link
+                        </Badge>
+                      )}
+                      {selectedJob.is_easy_apply && (
+                        <Badge variant="outline" className="text-[9px] px-1.5 py-0 bg-amber-50 text-amber-700 border-amber-200 font-medium">
+                          Easy Apply
+                        </Badge>
+                      )}
+                    </div>
                     <span className="text-slate-500 text-[11px] block truncate max-w-sm">
-                      {selectedJob.job_url || "Direct portal listing"}
+                      {selectedJob.direct_apply_url || selectedJob.job_url || "Direct portal listing"}
                     </span>
+                    {selectedJob.portal_url && selectedJob.portal_url !== (selectedJob.direct_apply_url || selectedJob.job_url) && (
+                      <a
+                        href={safeUrl(selectedJob.portal_url)}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="text-[10px] text-primary hover:underline inline-flex items-center gap-1"
+                      >
+                        Also listed on {selectedJob.source_portal || "portal"} <ExternalLink className="h-2.5 w-2.5" />
+                      </a>
+                    )}
                   </div>
                   <div className="flex items-center gap-2 w-full sm:w-auto">
-                    {selectedJob.job_url && (
+                    {(selectedJob.direct_apply_url || selectedJob.job_url) && (
                       <Button
                         variant="outline"
                         size="sm"
-                        onClick={() => handleCopyLink(selectedJob.job_url)}
+                        onClick={() => handleCopyLink(selectedJob.direct_apply_url || selectedJob.job_url)}
                         className="h-8 text-xs px-2.5"
                       >
                         {copiedUrl ? <Check className="h-3.5 w-3.5 mr-1 text-green-600" /> : <Copy className="h-3.5 w-3.5 mr-1" />}
                         {copiedUrl ? "Copied" : "Copy"}
                       </Button>
                     )}
-                    {selectedJob.job_url ? (
+                    {(selectedJob.direct_apply_url || selectedJob.job_url) ? (
                       <a
-                        href={safeUrl(selectedJob.job_url)}
+                        href={safeUrl(selectedJob.direct_apply_url || selectedJob.job_url)}
                         target="_blank"
                         rel="noopener noreferrer"
                         className="inline-flex items-center justify-center rounded-md font-medium text-xs h-8 px-3.5 bg-primary text-primary-foreground hover:bg-primary/90"
                       >
-                        Apply on {selectedJob.source_portal || "Portal"}
+                        {selectedJob.is_direct_apply ? "Apply on Company Site" : `Apply on ${selectedJob.source_portal || "Portal"}`}
                         <ExternalLink className="h-3.5 w-3.5 ml-1.5" />
                       </a>
                     ) : (
@@ -1357,9 +1433,24 @@ export const RecruiterJobDiscoveryPage = () => {
               <div className="p-3 bg-slate-50 rounded-lg border border-slate-200 space-y-1">
                 <div className="flex items-center justify-between">
                   <span className="text-slate-500 font-medium">Candidate:</span>
-                  <span className="font-semibold text-slate-900">
-                    {targetJobForConfirmApply.candidate?.name || "Assigned Candidate"}
-                  </span>
+                  {targetJobForConfirmApply.candidate?.name ? (
+                    <span className="font-semibold text-slate-900">
+                      {targetJobForConfirmApply.candidate.name}
+                    </span>
+                  ) : (
+                    <Select value={overrideCandidateId} onValueChange={setOverrideCandidateId}>
+                      <SelectTrigger className="w-[210px] h-7 text-xs">
+                        <SelectValue placeholder="Select candidate..." />
+                      </SelectTrigger>
+                      <SelectContent>
+                        {filterOptions.candidates.map((c) => (
+                          <SelectItem key={c.id} value={c.id} className="text-xs">
+                            {c.name}
+                          </SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                  )}
                 </div>
                 <div className="flex items-center justify-between">
                   <span className="text-slate-500 font-medium">Target Role:</span>

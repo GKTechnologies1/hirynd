@@ -557,3 +557,54 @@ class GeneralEnquiryTests(TestCase):
         from audit.models import AuditLog
         self.assertTrue(AuditLog.objects.filter(action='general_enquiry_updated').exists())
 
+
+class ActiveCandidateRoleAndExperienceTests(TestCase):
+    def setUp(self):
+        self.client = APIClient()
+        self.recruiter = User.objects.create_user(
+            email='rec_role_test@hyrind.com',
+            password='password123',
+            role='recruiter',
+            approval_status='approved',
+        )
+        self.cand_user = User.objects.create_user(
+            email='cand_role_test@hyrind.com',
+            password='password123',
+            role='candidate',
+            approval_status='approved',
+        )
+        self.candidate = Candidate.objects.create(
+            user=self.cand_user,
+            status='active_marketing',
+        )
+
+    def test_live_role_add_auto_confirms_and_updates_experience(self):
+        self.client.force_authenticate(user=self.recruiter)
+
+        # Add role with numbered prefix on active_marketing candidate -> cleaned & auto-confirmed
+        add_url = reverse('add_role', kwargs={'candidate_id': self.candidate.id})
+        res = self.client.post(add_url, {'role_title': '5. Workday Integration Consultant'}, format='json')
+        self.assertEqual(res.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(res.data['role_title'], 'Workday Integration Consultant')
+        self.assertTrue(res.data['candidate_confirmed'])
+
+        # Duplicate case-insensitive role must be rejected
+        dup_res = self.client.post(add_url, {'role_title': 'workday integration consultant'}, format='json')
+        self.assertEqual(dup_res.status_code, status.HTTP_400_BAD_REQUEST)
+
+        # Pause and rename role without resetting existing workflow
+        role_id = res.data['id']
+        upd_url = reverse('update_role', kwargs={'candidate_id': self.candidate.id, 'role_id': role_id})
+        upd_res = self.client.patch(upd_url, {'candidate_confirmed': False, 'role_title': 'Workday HCM Specialist'}, format='json')
+        self.assertEqual(upd_res.status_code, status.HTTP_200_OK)
+        self.assertEqual(upd_res.data['role_title'], 'Workday HCM Specialist')
+        self.assertFalse(upd_res.data['candidate_confirmed'])
+
+        # Patch candidate desired_years_of_experience
+        detail_url = reverse('candidate_detail', kwargs={'candidate_id': self.candidate.id})
+        exp_res = self.client.patch(detail_url, {'desired_years_of_experience': 3}, format='json')
+        self.assertEqual(exp_res.status_code, status.HTTP_200_OK)
+        self.candidate.refresh_from_db()
+        self.assertEqual(str(self.candidate.desired_years_of_experience), '3')
+
+

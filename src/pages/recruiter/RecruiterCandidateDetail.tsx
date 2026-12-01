@@ -675,6 +675,91 @@ const RecruiterCandidateDetail = ({ candidateId }: RecruiterCandidateDetailProps
     return Object.values(alwaysShowDefaults).filter(val => typeof val === "string" && val.trim() !== "").length;
   }, [alwaysShowDefaults]);
 
+  const [recNewRoleTitle, setRecNewRoleTitle] = useState("");
+  const [recNewRoleDesc, setRecNewRoleDesc] = useState("");
+  const [addingRecRole, setAddingRecRole] = useState(false);
+  const [recEditingRole, setRecEditingRole] = useState<any>(null);
+  const [recEditRoleTitle, setRecEditRoleTitle] = useState("");
+  const [recEditRoleDesc, setRecEditRoleDesc] = useState("");
+  const [savingRecEditRole, setSavingRecEditRole] = useState(false);
+  const [desiredExpInput, setDesiredExpInput] = useState<string>("");
+  const [savingDesiredExp, setSavingDesiredExp] = useState(false);
+
+  const handleRecAddRole = async () => {
+    const title = recNewRoleTitle.trim();
+    if (!title) return;
+    if (roles.some((r: any) => (r.role_title || "").toLowerCase().trim() === title.toLowerCase())) {
+      toast({ title: "Duplicate Role", description: "This role already exists for this candidate.", variant: "destructive" });
+      return;
+    }
+    setAddingRecRole(true);
+    try {
+      await candidatesApi.addRole(candidateId, { role_title: title, description: recNewRoleDesc.trim(), candidate_confirmed: true });
+      setRecNewRoleTitle("");
+      setRecNewRoleDesc("");
+      toast({ title: "Target role added & activated" });
+      fetchAll(false);
+    } catch (err: any) {
+      toast({ title: "Error", description: err.response?.data?.error || err.message, variant: "destructive" });
+    } finally {
+      setAddingRecRole(false);
+    }
+  };
+
+  const handleRecSaveEditRole = async () => {
+    if (!recEditingRole || !recEditRoleTitle.trim()) return;
+    setSavingRecEditRole(true);
+    try {
+      await candidatesApi.updateRole(candidateId, recEditingRole.id, {
+        role_title: recEditRoleTitle.trim(),
+        description: recEditRoleDesc.trim(),
+      });
+      toast({ title: "Role updated" });
+      setRecEditingRole(null);
+      fetchAll(false);
+    } catch (err: any) {
+      toast({ title: "Error", description: err.response?.data?.error || err.message, variant: "destructive" });
+    } finally {
+      setSavingRecEditRole(false);
+    }
+  };
+
+  const handleRecToggleRoleActive = async (role: any) => {
+    try {
+      const nextVal = !role.candidate_confirmed;
+      await candidatesApi.updateRole(candidateId, role.id, { candidate_confirmed: nextVal });
+      toast({ title: nextVal ? "Role activated" : "Role paused" });
+      fetchAll(false);
+    } catch (err: any) {
+      toast({ title: "Error", description: err.response?.data?.error || err.message, variant: "destructive" });
+    }
+  };
+
+  const handleRecDeleteRole = async (roleId: string) => {
+    if (!confirm("Are you sure you want to remove this target role?")) return;
+    try {
+      await candidatesApi.deleteRole(candidateId, roleId);
+      toast({ title: "Target role removed" });
+      fetchAll(false);
+    } catch (err: any) {
+      toast({ title: "Error", description: err.response?.data?.error || err.message, variant: "destructive" });
+    }
+  };
+
+  const handleRecSaveDesiredExp = async () => {
+    setSavingDesiredExp(true);
+    try {
+      const val = desiredExpInput.trim() === "" ? null : Number(desiredExpInput.trim());
+      await candidatesApi.update(candidateId, { desired_years_of_experience: val });
+      toast({ title: "Desired years of experience updated" });
+      fetchAll(false);
+    } catch (err: any) {
+      toast({ title: "Error", description: err.response?.data?.error || err.message, variant: "destructive" });
+    } finally {
+      setSavingDesiredExp(false);
+    }
+  };
+
   const fetchAll = async (showLoading = true, isPolling = false) => {
     if (!user) return;
     if (showLoading) setLoading(true);
@@ -682,6 +767,9 @@ const RecruiterCandidateDetail = ({ candidateId }: RecruiterCandidateDetailProps
     try {
       const { data: cand } = await candidatesApi.detail(candidateId, backgroundConfig);
       setCandidate(cand);
+      if (!isPolling && cand) {
+        setDesiredExpInput(cand.desired_years_of_experience !== null && cand.desired_years_of_experience !== undefined ? String(cand.desired_years_of_experience) : "");
+      }
 
       if (cand) {
         const [intakeRes, roleRes, credRes, logsRes, jobsRes, subRes] = await Promise.all([
@@ -2291,18 +2379,75 @@ const RecruiterCandidateDetail = ({ candidateId }: RecruiterCandidateDetailProps
         </TabsContent>
 
         <TabsContent value="roles" className="space-y-4">
+          {candidate?.status !== "placed_closed" && (
+            <Card className="border-none shadow-sm bg-card/60">
+              <CardContent className="pt-4 pb-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div>
+                  <p className="text-sm font-bold text-foreground">Desired Years of Experience</p>
+                  <p className="text-xs text-muted-foreground">Job Discovery automatically hides senior/lead jobs above this experience threshold.</p>
+                </div>
+                <div className="flex items-center gap-2">
+                  <Input
+                    type="number"
+                    min={0}
+                    max={40}
+                    value={desiredExpInput}
+                    onChange={(e) => setDesiredExpInput(e.target.value)}
+                    placeholder="e.g. 3"
+                    className="w-24 h-8 text-xs bg-white"
+                  />
+                  <span className="text-xs text-muted-foreground">yrs</span>
+                  <Button size="sm" className="h-8 text-xs" onClick={handleRecSaveDesiredExp} disabled={savingDesiredExp}>
+                    {savingDesiredExp ? "Saving..." : "Save Exp"}
+                  </Button>
+                </div>
+              </CardContent>
+            </Card>
+          )}
           <Card className="border-none shadow-sm bg-card/60">
-            <CardHeader><CardTitle className="text-base font-bold flex items-center gap-2"><Briefcase className="h-5 w-5 text-secondary" /> Preferred Roles</CardTitle></CardHeader>
+            <CardHeader><CardTitle className="text-base font-bold flex items-center gap-2"><Briefcase className="h-5 w-5 text-secondary" /> Preferred Target Roles ({roles.length})</CardTitle></CardHeader>
             <CardContent>
               {roles.length === 0 ? <p className="text-muted-foreground text-center py-8">No specific roles confirmed yet.</p> : (
                 <div className="grid gap-3 sm:grid-cols-2">
                   {roles.map((r: any) => (
                     <div key={r.id} className="flex flex-col gap-2 rounded-2xl border border-border/50 p-4 bg-muted/10">
-                      <div className="flex items-center justify-between">
+                      <div className="flex items-start justify-between gap-2">
                         <p className="font-bold text-sm tracking-tight">{r.role_title}</p>
                         <StatusBadge status={r.candidate_confirmed ? "active" : r.candidate_confirmed === false ? "rejected" : "pending"} />
                       </div>
                       {r.description && <p className="text-xs text-muted-foreground leading-relaxed line-clamp-3">{r.description}</p>}
+                      {candidate?.status !== "placed_closed" && (
+                        <div className="flex items-center justify-end gap-1.5 pt-2 border-t border-border/30">
+                          <Button
+                            variant="outline"
+                            size="sm"
+                            className="h-7 px-2 text-[11px]"
+                            onClick={() => handleRecToggleRoleActive(r)}
+                          >
+                            {r.candidate_confirmed ? "Pause" : "Activate"}
+                          </Button>
+                          <Button
+                            variant="ghost"
+                            size="sm"
+                            className="h-7 w-7 p-0"
+                            onClick={() => {
+                              setRecEditingRole(r);
+                              setRecEditRoleTitle(r.role_title);
+                              setRecEditRoleDesc(r.description || "");
+                            }}
+                          >
+                            <Pencil className="h-3.5 w-3.5" />
+                          </Button>
+                          <Button
+                            variant="ghost"
+                            size="sm"
+                            className="h-7 w-7 p-0 text-destructive hover:text-destructive hover:bg-destructive/10"
+                            onClick={() => handleRecDeleteRole(r.id)}
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </Button>
+                        </div>
+                      )}
                     </div>
                   ))}
                 </div>
@@ -2314,6 +2459,38 @@ const RecruiterCandidateDetail = ({ candidateId }: RecruiterCandidateDetailProps
               )}
             </CardContent>
           </Card>
+
+          {candidate?.status !== "placed_closed" && (
+            <Card className="border-none shadow-sm bg-card/60">
+              <CardHeader>
+                <CardTitle className="text-base font-bold flex items-center gap-2"><Plus className="h-4 w-4 text-secondary" /> Add Target Role</CardTitle>
+                <CardDescription className="text-xs">Newly added roles become immediately active in Job Discovery &amp; Job Scraper.</CardDescription>
+              </CardHeader>
+              <CardContent className="space-y-3">
+                <div>
+                  <Label className="text-xs">Role Title *</Label>
+                  <Input
+                    value={recNewRoleTitle}
+                    onChange={(e) => setRecNewRoleTitle(e.target.value)}
+                    placeholder="e.g. Workday Integration Consultant"
+                    className="mt-1 bg-white"
+                  />
+                </div>
+                <div>
+                  <Label className="text-xs">Notes / Rationale (Optional)</Label>
+                  <Textarea
+                    value={recNewRoleDesc}
+                    onChange={(e) => setRecNewRoleDesc(e.target.value)}
+                    placeholder="Context or priority notes..."
+                    className="mt-1 bg-white"
+                  />
+                </div>
+                <Button onClick={handleRecAddRole} disabled={addingRecRole || !recNewRoleTitle.trim()} size="sm">
+                  {addingRecRole ? "Adding..." : "Add Target Role"}
+                </Button>
+              </CardContent>
+            </Card>
+          )}
         </TabsContent>
 
         <TabsContent value="credentials" className="space-y-4">
@@ -4559,6 +4736,41 @@ const RecruiterCandidateDetail = ({ candidateId }: RecruiterCandidateDetailProps
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>
+
+      {/* Edit Target Role Dialog */}
+      <Dialog open={!!recEditingRole} onOpenChange={(open) => !open && setRecEditingRole(null)}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>Edit Target Role</DialogTitle>
+            <DialogDescription>Update the target role title or rationale for this candidate.</DialogDescription>
+          </DialogHeader>
+          <div className="space-y-4 py-3">
+            <div className="space-y-1.5">
+              <Label htmlFor="rec-edit-role-title">Role Title *</Label>
+              <Input
+                id="rec-edit-role-title"
+                value={recEditRoleTitle}
+                onChange={(e) => setRecEditRoleTitle(e.target.value)}
+                placeholder="e.g. Oracle HCM Consultant"
+              />
+            </div>
+            <div className="space-y-1.5">
+              <Label htmlFor="rec-edit-role-desc">Notes / Rationale</Label>
+              <Textarea
+                id="rec-edit-role-desc"
+                value={recEditRoleDesc}
+                onChange={(e) => setRecEditRoleDesc(e.target.value)}
+              />
+            </div>
+          </div>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setRecEditingRole(null)}>Cancel</Button>
+            <Button onClick={handleRecSaveEditRole} disabled={savingRecEditRole || !recEditRoleTitle.trim()}>
+              {savingRecEditRole ? "Saving..." : "Save Changes"}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </div>
   );
 };
