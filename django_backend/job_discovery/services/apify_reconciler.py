@@ -8,12 +8,15 @@ and `/v2/users/me/usage/monthly` endpoints.
 
 import logging
 import os
+from datetime import datetime, timedelta, timezone as dt_timezone
 from decimal import Decimal
 from typing import Any, Dict, List, Optional
 
 import requests
+from django.conf import settings
 from django.core.cache import cache
 from django.db.models import Sum
+from django.utils import timezone
 
 from ..core import conf
 from ..models import ScraperCostRecord, ScraperExecution
@@ -53,6 +56,28 @@ def get_apify_token() -> Optional[str]:
     return tok or None
 
 
+def apify_headers(token: str) -> Dict[str, str]:
+    """Builds Bearer auth headers so Apify tokens never appear in URLs or tracebacks."""
+    return {'Authorization': f'Bearer {token}'}
+
+
+def _utc_iso_to_db_datetime(iso_str: Optional[str]) -> Optional[datetime]:
+    """Converts a UTC ISO timestamp from Apify into a DB-compatible naive/aware datetime."""
+    if not iso_str:
+        return None
+    try:
+        normalized = iso_str.strip()
+        if normalized.endswith('Z'):
+            normalized = normalized[:-1] + '+00:00'
+        dt = datetime.fromisoformat(normalized)
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=dt_timezone.utc)
+        local_dt = dt.astimezone(timezone.get_current_timezone())
+        return local_dt.replace(tzinfo=None) if not settings.USE_TZ else local_dt
+    except Exception:
+        return None
+
+
 def _resolve_actor_label(actor_id: str, token: Optional[str] = None) -> Dict[str, str]:
     if not actor_id:
         return {'slug': 'unknown', 'portal_label': 'Unknown'}
@@ -67,7 +92,11 @@ def _resolve_actor_label(actor_id: str, token: Optional[str] = None) -> Dict[str
     meta = {'slug': actor_id, 'portal_label': actor_id}
     if token:
         try:
-            r = requests.get(f'https://api.apify.com/v2/acts/{actor_id}?token={token}', timeout=5)
+            r = requests.get(
+                f'https://api.apify.com/v2/acts/{actor_id}',
+                headers=apify_headers(token),
+                timeout=5,
+            )
             if r.status_code == 200:
                 d = r.json().get('data') or {}
                 uname = d.get('username') or ''
@@ -85,9 +114,10 @@ def fetch_apify_runs(token: str, since_iso: Optional[str] = None, max_runs: int 
     all_items: List[Dict[str, Any]] = []
     offset = 0
     while offset < max_runs:
-        batch_limit = min(200, max_runs - offset)
+        batch_limit = min(1000, max_runs - offset)
         resp = requests.get(
-            f'https://api.apify.com/v2/actor-runs?token={token}&limit={batch_limit}&offset={offset}&desc=true',
+            f'https://api.apify.com/v2/actor-runs?limit={batch_limit}&offset={offset}&desc=true',
+            headers=apify_headers(token),
             timeout=15,
         )
         if resp.status_code != 200:
@@ -128,8 +158,9 @@ def fetch_apify_cycle_summary(token: Optional[str] = None, force_refresh: bool =
             return cached
 
     try:
-        usage_resp = requests.get(f'https://api.apify.com/v2/users/me/usage/monthly?token={token}', timeout=10)
-        limits_resp = requests.get(f'https://api.apify.com/v2/users/me/limits?token={token}', timeout=10)
+        headers = apify_headers(token)
+        usage_resp = requests.get('https://api.apify.com/v2/users/me/usage/monthly', headers=headers, timeout=10)
+        limits_resp = requests.get('https://api.apify.com/v2/users/me/limits', headers=headers, timeout=10)
 
         if usage_resp.status_code != 200:
             return {
@@ -204,7 +235,8 @@ def fetch_apify_cycle_summary(token: Optional[str] = None, force_refresh: bool =
         # Compare against Hyrind DB records inside the same cycle window
         db_qs = ScraperCostRecord.objects.all()
         if cycle_start:
-            db_qs = db_qs.filter(created_at__gte=cycle_start[:10])
+            cycle_start_dt = _utc_iso_to_db_datetime(cycle_start)
+            db_qs = db_qs.filter(created_at__gte=cycle_start_dt or cycle_start[:10])
         db_cycle_total = float(db_qs.aggregate(s=Sum('cost_usd'))['s'] or 0.0)
         db_cycle_calls = db_qs.count()
         unreconciled_records = db_qs.filter(cost_usd__lte=Decimal('0.0002'), items_count__gt=0).count()
@@ -265,7 +297,11 @@ def reconcile_apify_costs(
             if not rid or rid in run_cost_map:
                 continue
             try:
-                r = requests.get(f'https://api.apify.com/v2/actor-runs/{rid}?token={token}', timeout=6)
+                r = requests.get(
+                    f'https://api.apify.com/v2/actor-runs/{rid}',
+                    headers=apify_headers(token),
+                    timeout=6,
+                )
                 if r.status_code == 200:
                     usd = (r.json().get('data') or {}).get('usageTotalUsd')
                     if usd is not None:
@@ -274,7 +310,10 @@ def reconcile_apify_costs(
                 pass
     else:
         earliest = min((r.created_at for r in records if r.created_at), default=None)
-        since_iso = (earliest.strftime('%Y-%m-%dT00:00:00') if earliest else None)
+        since_iso = (
+            (earliest - timedelta(days=1)).strftime('%Y-%m-%dT00:00:00Z')
+            if earliest else None
+        )
         apify_runs = fetch_apify_runs(token, since_iso=since_iso, max_runs=max_runs)
         for ar in apify_runs:
             rid = ar.get('id')

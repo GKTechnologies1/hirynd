@@ -1110,16 +1110,23 @@ def get_scraping_cost_reports(request):
     """
     from .models import ScraperCostRecord
     from django.db.models import Sum, Count
+    from django.utils.dateparse import parse_date
 
     qs = ScraperCostRecord.objects.select_related('execution', 'initiated_by', 'initiated_by__profile')
 
     date_from = request.GET.get('date_from')
     if date_from:
-        qs = qs.filter(created_at__date__gte=date_from)
+        parsed_from = parse_date(date_from)
+        if not parsed_from:
+            return Response({'error': 'Invalid date_from format. Expected YYYY-MM-DD.'}, status=status.HTTP_400_BAD_REQUEST)
+        qs = qs.filter(created_at__date__gte=parsed_from)
 
     date_to = request.GET.get('date_to')
     if date_to:
-        qs = qs.filter(created_at__date__lte=date_to)
+        parsed_to = parse_date(date_to)
+        if not parsed_to:
+            return Response({'error': 'Invalid date_to format. Expected YYYY-MM-DD.'}, status=status.HTTP_400_BAD_REQUEST)
+        qs = qs.filter(created_at__date__lte=parsed_to)
 
     portal = request.GET.get('portal')
     if portal and portal != 'all':
@@ -1589,19 +1596,16 @@ def get_apify_quota_status(request):
     GET /api/admin/job-scraper/quota/
     Returns current Apify monthly usage & remaining quota (cached for 60 seconds).
     """
-    import os
     import requests as http_requests
     from django.core.cache import cache
-    from .core import conf
+    from .services.apify_reconciler import get_apify_token, apify_headers
 
     cache_key = 'apify_quota_status_v1'
     cached = cache.get(cache_key)
     if cached is not None:
         return Response(cached)
 
-    token = getattr(conf, 'get_apify_token', lambda: None)()
-    if not token:
-        token = os.getenv('APIFY_API_TOKEN', '').strip().strip('"\'')
+    token = get_apify_token()
 
     if not token:
         payload = {
@@ -1617,7 +1621,8 @@ def get_apify_quota_status(request):
 
     try:
         resp = http_requests.get(
-            f'https://api.apify.com/v2/users/me/limits?token={token}',
+            'https://api.apify.com/v2/users/me/limits',
+            headers=apify_headers(token),
             timeout=5,
         )
         if resp.status_code != 200:
