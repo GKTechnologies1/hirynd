@@ -526,11 +526,18 @@ def attach_matching_candidate_context(
     along with their current application status (whether candidate already applied).
     """
     candidates = scope.get('candidates', [])
+    assigned_job_ids: Set[str] = set(str(j) for j in (scope.get('assigned_job_ids') or ()))
     if not candidates:
+        for job in jobs_data:
+            job_id_str = str(job.get('id', ''))
+            job['matching_candidates'] = []
+            job['matching_roles'] = []
+            job['has_applied_any'] = False
+            job['all_applied'] = False
+            job['is_explicitly_assigned'] = job_id_str in assigned_job_ids
         return jobs_data
 
     candidate_ids = [c['id'] for c in candidates]
-    assigned_job_ids: Set[str] = set(str(j) for j in (scope.get('assigned_job_ids') or ()))
 
     # Pre-fetch candidate applications in bulk to avoid N+1 queries
     existing_applications = list(

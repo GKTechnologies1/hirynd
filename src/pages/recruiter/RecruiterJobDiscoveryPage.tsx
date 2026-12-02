@@ -919,6 +919,8 @@ export const RecruiterJobDiscoveryPage = () => {
                                 {job.candidate.email}
                               </span>
                             </div>
+                          ) : (job as any).is_explicitly_assigned ? (
+                            <span className="text-xs text-indigo-600 font-medium">Admin Assigned</span>
                           ) : (
                             <span className="text-xs text-slate-400">Unassigned</span>
                           )}

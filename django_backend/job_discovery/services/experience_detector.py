@@ -563,7 +563,7 @@ def build_candidate_experience_exclude_q(candidate_years: Optional[float], confi
         if not flags['manager']:
             title_terms.append(r'manager')
         if not flags['lead']:
-            title_terms.extend([r'principal', r'architect', r'director', r'vp', r'vice\s+president', r'chief', r'staff', r'tech\s+lead', r'team\s+lead'])
+            title_terms.extend([r'lead', r'head\s+of', r'principal', r'architect', r'director', r'vp', r'vice\s+president', r'chief', r'staff', r'tech\s+lead', r'team\s+lead'])
             excluded_levels.extend([TIER_10_PLUS, TIER_LEAD_STAFF])
 
         # Enforce numeric years ceiling; if candidate explicitly confirmed Senior/Manager/Lead roles,
@@ -591,7 +591,7 @@ def build_candidate_experience_exclude_q(candidate_years: Optional[float], confi
             if max_allowed < 7.0:
                 excl |= Q(experience_level=TIER_LEAD_STAFF)
                 mgr_part = '' if flags['manager'] else '|manager'
-                excl |= Q(title__iregex=rf'\b(architect|staff|tech\s+lead|team\s+lead{mgr_part}|(?:engineer|developer)\s+(?:iv|v)|level\s+[45])\b')
+                excl |= Q(title__iregex=rf'\b(lead|head\s+of|architect|staff|tech\s+lead|team\s+lead{mgr_part}|(?:engineer|developer)\s+(?:iv|v)|level\s+[45])\b')
     return excl
 
 
