@@ -574,8 +574,7 @@ def attach_matching_candidate_context(
                 if _candidate_role_matches_job(r, raw_title, raw_target_role, is_assigned_job=is_assigned):
                     exp_ok = (
                         (not respect_experience)
-                        or _role_has_explicit_seniority_match(r, raw_title)
-                        or _is_serialized_job_exp_compatible(job, c.get('experience_years'))
+                        or _is_serialized_job_exp_compatible(job, c.get('experience_years'), confirmed_roles=c.get('roles'))
                     )
                     if not exp_ok:
                         if is_assigned:

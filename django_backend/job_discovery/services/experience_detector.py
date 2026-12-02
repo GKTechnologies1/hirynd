@@ -565,12 +565,23 @@ def build_candidate_experience_exclude_q(candidate_years: Optional[float], confi
         if not flags['lead']:
             title_terms.extend([r'principal', r'architect', r'director', r'vp', r'vice\s+president', r'chief', r'staff', r'tech\s+lead', r'team\s+lead'])
             excluded_levels.extend([TIER_10_PLUS, TIER_LEAD_STAFF])
-        excl = Q(experience_min_years__gt=max_allowed) if not (flags['senior'] or flags['lead'] or flags['manager']) else Q()
+
+        # Enforce numeric years ceiling; if candidate explicitly confirmed Senior/Manager/Lead roles,
+        # only waive the ceiling up to that seniority band when the job title itself matches that keyword.
+        senior_bypass_q = Q()
+        if flags['senior']:
+            senior_bypass_q |= (Q(title__iregex=r'\b(senior|sr\.?)\b') & (Q(experience_min_years__lte=6.0) | Q(experience_min_years__isnull=True)))
+        if flags['manager']:
+            senior_bypass_q |= (Q(title__iregex=r'\bmanager\b') & (Q(experience_min_years__lte=7.0) | Q(experience_min_years__isnull=True)))
+        if flags['lead']:
+            senior_bypass_q |= Q(title__iregex=r'\b(lead|staff|principal|architect|director)\b')
+
+        excl = Q(experience_min_years__gt=max_allowed) & ~senior_bypass_q
         if excluded_levels:
-            excl |= Q(experience_level__in=excluded_levels)
+            excl |= (Q(experience_level__in=excluded_levels) & ~senior_bypass_q)
         if title_terms:
             excl |= Q(title__iregex=r'\b(' + '|'.join(title_terms) + r')\b')
-        return excl if excl else None
+        return excl
 
     excl = Q(experience_min_years__gt=max_allowed)
     if max_allowed < 8.0:
@@ -601,17 +612,22 @@ def is_job_compatible_with_candidate(job: Any, candidate_years: Optional[float],
     is_mgr = bool(LEVEL_3_MANAGER_PATTERN.search(title_lower))
     is_senior = bool(LEVEL_3_SENIOR_PATTERN.search(title_lower))
 
-    # Bypass if the candidate explicitly confirmed a role carrying the matching seniority
-    if (is_senior and flags['senior'] and not is_lead) or (is_mgr and flags['manager']) or (is_lead and flags['lead']):
+    job_min = getattr(job, 'experience_min_years', None)
+    try:
+        job_min_f = float(job_min) if job_min is not None else None
+    except (TypeError, ValueError):
+        job_min_f = None
+
+    # Bypass if the candidate explicitly confirmed a role carrying the matching seniority (within tier bounds)
+    if (
+        (is_senior and flags['senior'] and not is_lead and (job_min_f is None or job_min_f <= 6.0))
+        or (is_mgr and flags['manager'] and not is_lead and (job_min_f is None or job_min_f <= 7.0))
+        or (is_lead and flags['lead'])
+    ):
         return True
 
-    job_min = getattr(job, 'experience_min_years', None)
-    if job_min is not None:
-        try:
-            if float(job_min) > max_allowed:
-                return False
-        except (TypeError, ValueError):
-            pass
+    if job_min_f is not None and job_min_f > max_allowed:
+        return False
 
     if max_allowed < 5.0:
         if exp_level in (TIER_5_PLUS, TIER_10_PLUS, TIER_SENIOR, TIER_LEAD_STAFF):
