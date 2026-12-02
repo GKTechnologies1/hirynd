@@ -38,8 +38,8 @@ KNOWN_ACTOR_META = {
         'portal_label': 'ZipRecruiter',
     },
     's3dtSTZSZWFtAVLn5': {
-        'slug': 'apify-actor/careerbuilder-or-jobright',
-        'portal_label': 'Other Board / Direct Console Run',
+        'slug': 'fantastic-jobs/career-site-job-listing-api',
+        'portal_label': 'Career Site Job Listing API (Direct Console)',
     },
 }
 
