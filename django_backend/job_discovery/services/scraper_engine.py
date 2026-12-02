@@ -875,6 +875,18 @@ def execute_scraping_run(execution_id: UUID) -> None:
         execution.api_calls_count = totals['calls']
         execution.completed_at = timezone.now()
         execution.save()
+
+        # Post-run Apify settlement reconciliation: fetch settled usageTotalUsd after Visa matching delay
+        try:
+            if token and totals['calls'] > 0:
+                from .apify_reconciler import reconcile_apify_costs
+                rec_res = reconcile_apify_costs(token=token, execution_id=execution_id)
+                if rec_res.get('updated_records'):
+                    execution.refresh_from_db(fields=['total_cost_usd'])
+                    totals['cost'] = float(execution.total_cost_usd or totals['cost'])
+        except Exception as rec_err:
+            logger.warning(f"[JobScraper] Post-run cost reconciliation warning: {rec_err}")
+
         logger.info(
             f"[JobScraper] Execution {execution_id} completed: "
             f"found={totals['found']}, inserted={totals['inserted']}, duplicates={totals['duplicates']}, "

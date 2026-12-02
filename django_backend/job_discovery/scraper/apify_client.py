@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import inspect
 import threading
+import time
 from dataclasses import dataclass
 
 from ..core import conf, log
@@ -189,8 +190,10 @@ def _number(value) -> float | None:
 def _charged_cost(run, row_count: int) -> float | None:
     """
     What the actor's own pricing adds up to: charged events x event price (pay per event), or
-    rows x price per row (pay per result). Apify adds these charges to usageTotalUsd a little after
-    the run ends, so right after the run that total can still show only the platform usage.
+    rows x price per row (pay per result). Apify settles dataset-item event counts asynchronously
+    after a run completes, so right after completion `chargedEventCounts` can lag behind `row_count`;
+    we take max(settled_count, row_count) for the primary dataset-item event so costs are never
+    under-reported as $0.0001.
     """
     pricing = _as_dict(_field(run, 'pricingInfo', 'pricing_info'))
     model = pricing.get('pricingModel') or pricing.get('pricing_model')
@@ -199,11 +202,32 @@ def _charged_cost(run, row_count: int) -> float | None:
         events = _as_dict(per_event.get('actorChargeEvents') or per_event.get('actor_charge_events'))
         counts = _as_dict(_field(run, 'chargedEventCounts', 'charged_event_counts'))
         total = 0.0
-        for name, count in counts.items():
-            event = _as_dict(events.get(name))
+        accounted_names = set()
+
+        for name, event_raw in events.items():
+            event = _as_dict(event_raw)
             price = _number(event.get('eventPriceUsd', event.get('event_price_usd')))
-            if price is not None and _number(count) is not None:
-                total += price * _number(count)
+            if price is None:
+                continue
+            settled = _number(counts.get(name)) or 0.0
+            is_primary = bool(event.get('isPrimaryEvent', event.get('is_primary_event'))) or (name == 'apify-default-dataset-item')
+            if is_primary and row_count > 0:
+                effective_count = max(settled, float(row_count))
+            else:
+                effective_count = settled
+            total += price * effective_count
+            accounted_names.add(name)
+
+        # Include any unexpected event names present in chargedEventCounts
+        for name, count in counts.items():
+            if name in accounted_names:
+                continue
+            cnt = _number(count)
+            if cnt is not None:
+                event = _as_dict(events.get(name))
+                price = _number(event.get('eventPriceUsd', event.get('event_price_usd')))
+                if price is not None:
+                    total += price * cnt
         return total
     if model == 'PRICE_PER_DATASET_ITEM':
         price = _number(pricing.get('pricePerUnitUsd', pricing.get('price_per_unit_usd')))
@@ -214,7 +238,7 @@ def _charged_cost(run, row_count: int) -> float | None:
 def _run_cost(run_id: str, finished_run, row_count: int = 0) -> float | None:
     """
     Cost of a finished run: Apify's usageTotalUsd, or the actor's charges for the run if those are
-    higher (usageTotalUsd may not include them yet). The run is read again to get the latest figures.
+    higher (usageTotalUsd may lag briefly after completion). Waits once if usageTotalUsd is still unsettled.
     """
     run = finished_run
     try:
@@ -222,6 +246,15 @@ def _run_cost(run_id: str, finished_run, row_count: int = 0) -> float | None:
     except Exception:
         pass
     usage = _number(_field(run, 'usageTotalUsd', 'usage_total_usd'))
+    if row_count > 0 and (usage is None or usage <= 0.001):
+        time.sleep(1.5)
+        try:
+            refreshed = _client().run(run_id).get()
+            if refreshed is not None:
+                run = refreshed
+                usage = _number(_field(run, 'usageTotalUsd', 'usage_total_usd'))
+        except Exception:
+            pass
     try:
         charged = _charged_cost(run, row_count)
     except Exception:

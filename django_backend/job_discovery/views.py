@@ -1123,7 +1123,7 @@ def get_scraping_cost_reports(request):
 
     portal = request.GET.get('portal')
     if portal and portal != 'all':
-        qs = qs.filter(source_portal__iexact=portal)
+        qs = qs.filter(Q(source_portal__iexact=portal) | Q(source_portal__icontains=portal))
 
     role = request.GET.get('role')
     if role and role != 'all':
@@ -1184,7 +1184,12 @@ def get_scraping_cost_reports(request):
     } for u in by_profile_raw]
 
     from .serializers import ScraperCostRecordSerializer
-    recent_records = ScraperCostRecordSerializer(qs.order_by('-created_at')[:25], many=True).data
+    recent_records = ScraperCostRecordSerializer(qs.order_by('-created_at')[:50], many=True).data
+
+    from .services.apify_reconciler import fetch_apify_cycle_summary
+    apify_billing = fetch_apify_cycle_summary(
+        force_refresh=(request.GET.get('refresh', '').lower() == 'true')
+    )
 
     return Response({
         'total_spend_usd': round(float(total_spend), 4),
@@ -1194,7 +1199,27 @@ def get_scraping_cost_reports(request):
         'by_role': by_role,
         'by_profile': by_profile,
         'recent_records': recent_records,
+        'apify_billing': apify_billing,
     })
+
+
+@api_view(['POST'])
+@permission_classes([IsApproved, IsAdmin])
+def reconcile_scraping_cost_reports(request):
+    """
+    POST /api/admin/job-scraper/cost-reports/reconcile/
+    Synchronizes ScraperCostRecord & ScraperExecution totals against settled
+    usageTotalUsd figures from Apify.
+    """
+    from .services.apify_reconciler import reconcile_apify_costs, fetch_apify_cycle_summary
+
+    execution_id = request.data.get('execution_id')
+    result = reconcile_apify_costs(execution_id=execution_id)
+    if result.get('error'):
+        return Response(result, status=status.HTTP_400_BAD_REQUEST)
+
+    result['apify_billing'] = fetch_apify_cycle_summary(force_refresh=True)
+    return Response(result)
 
 
 # ==============================================================================

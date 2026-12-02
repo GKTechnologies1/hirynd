@@ -141,17 +141,28 @@ class CompanyVisaHistorySerializer(serializers.ModelSerializer):
 
 class ScraperCostRecordSerializer(serializers.ModelSerializer):
     initiated_by_email = serializers.SerializerMethodField()
+    apify_console_url = serializers.SerializerMethodField()
+    execution_trigger_type = serializers.SerializerMethodField()
 
     class Meta:
         model = ScraperCostRecord
         fields = [
-            'id', 'execution', 'initiated_by', 'initiated_by_email', 'role_name',
-            'source_portal', 'api_calls', 'cost_usd', 'cost_type', 'provider',
-            'run_id', 'items_count', 'created_at'
+            'id', 'execution', 'execution_trigger_type', 'initiated_by', 'initiated_by_email',
+            'role_name', 'source_portal', 'api_calls', 'cost_usd', 'cost_type', 'provider',
+            'run_id', 'apify_console_url', 'items_count', 'created_at'
         ]
 
     def get_initiated_by_email(self, obj):
         return obj.initiated_by.email if obj.initiated_by else 'System / Anonymous'
+
+    def get_apify_console_url(self, obj):
+        rid = (obj.run_id or '').strip()
+        if rid and rid != 'ats_direct_public' and (obj.provider or '').lower() == 'apify':
+            return f'https://console.apify.com/view/runs/{rid}'
+        return None
+
+    def get_execution_trigger_type(self, obj):
+        return obj.execution.trigger_type if obj.execution else None
 
 
 class RecruiterJobAssignmentSerializer(serializers.ModelSerializer):

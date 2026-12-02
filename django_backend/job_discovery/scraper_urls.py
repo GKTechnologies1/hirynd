@@ -14,6 +14,7 @@ urlpatterns = [
     path('executions/<uuid:execution_id>/distribution/', views.get_execution_distribution, name='scraper_execution_distribution'),
     path('executions/<uuid:execution_id>/assign/', views.assign_execution_jobs, name='scraper_execution_assign'),
     path('cost-reports/', views.get_scraping_cost_reports, name='scraper_cost_reports'),
+    path('cost-reports/reconcile/', views.reconcile_scraping_cost_reports, name='scraper_cost_reports_reconcile'),
     path('quota/', views.get_apify_quota_status, name='scraper_quota'),
 ]
 

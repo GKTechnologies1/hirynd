@@ -1133,4 +1133,61 @@ class BugfixRegressionTests(TestCase):
         returned_ids = [str(r['id']) for r in res.data['results']]
         self.assertNotIn(str(job.id), returned_ids)
 
+    def test_apify_pay_per_event_cost_fallback_and_reconciliation(self):
+        from unittest.mock import patch
+        from decimal import Decimal
+        from job_discovery.scraper.apify_client import _charged_cost
+        from job_discovery.services.apify_reconciler import reconcile_apify_costs
+        from job_discovery.models import ScraperExecution, ScraperCostRecord
+
+        # Unsettled Apify PAY_PER_EVENT response: chargedEventCounts only has actor-start=1 even though 82 rows arrived
+        unsettled_run = {
+            'pricingInfo': {
+                'pricingModel': 'PAY_PER_EVENT',
+                'pricingPerEvent': {
+                    'actorChargeEvents': {
+                        'apify-actor-start': {'eventPriceUsd': 0.00005, 'isOneTimeEvent': True},
+                        'apify-default-dataset-item': {'eventPriceUsd': 0.00475, 'isPrimaryEvent': True},
+                    }
+                },
+            },
+            'chargedEventCounts': {'apify-actor-start': 1},
+        }
+        computed = _charged_cost(unsettled_run, row_count=82)
+        self.assertIsNotNone(computed)
+        self.assertAlmostEqual(computed, 0.38955, places=5)
+
+        # Reconcile stale $0.0001 cost record against settled Apify run API
+        exec_obj = ScraperExecution.objects.create(
+            status='completed',
+            trigger_type='manual',
+            total_cost_usd=Decimal('0.0001'),
+            api_calls_count=1,
+        )
+        cost_rec = ScraperCostRecord.objects.create(
+            execution=exec_obj,
+            role_name='Workday Financials Consultant',
+            source_portal='linkedin, indeed, glassdoor',
+            api_calls=1,
+            cost_usd=Decimal('0.0001'),
+            cost_type='ACTUAL',
+            provider='Apify',
+            run_id='LN4pDyoJkFi9Fe4PS',
+            items_count=82,
+        )
+
+        class _FakeResp:
+            status_code = 200
+            def json(self):
+                return {'data': {'id': 'LN4pDyoJkFi9Fe4PS', 'usageTotalUsd': 0.38955}}
+
+        with patch('job_discovery.services.apify_reconciler.requests.get', return_value=_FakeResp()):
+            res = reconcile_apify_costs(token='apify_api_dummy', execution_id=exec_obj.id)
+
+        self.assertEqual(res['updated_records'], 1)
+        cost_rec.refresh_from_db()
+        exec_obj.refresh_from_db()
+        self.assertEqual(cost_rec.cost_usd, Decimal('0.3896'))
+        self.assertEqual(exec_obj.total_cost_usd, Decimal('0.3896'))
+
 

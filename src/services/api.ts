@@ -645,8 +645,10 @@ export const jobScraperApi = {
   distribution: (id: string) => api.get(`/admin/job-scraper/executions/${id}/distribution/`),
   assign: (id: string, data: { recruiter_ids: string[]; role_names?: string[]; job_ids?: string[]; notes?: string }) =>
     api.post(`/admin/job-scraper/executions/${id}/assign/`, data),
-  costReports: (params?: { date_from?: string; date_to?: string; portal?: string; role?: string; initiated_by?: string }) =>
+  costReports: (params?: { date_from?: string; date_to?: string; portal?: string; role?: string; initiated_by?: string; refresh?: boolean }) =>
     api.get('/admin/job-scraper/cost-reports/', { params }),
+  reconcileCosts: (execution_id?: string) =>
+    api.post('/admin/job-scraper/cost-reports/reconcile/', execution_id ? { execution_id } : {}),
   quota: () => api.get('/admin/job-scraper/quota/'),
 };
 
