@@ -26,6 +26,21 @@ from .experience_detector import (
 from .role_provider import clean_role_display
 
 
+def _role_has_explicit_seniority_match(role_str: str, job_title: str) -> bool:
+    """True when the candidate's confirmed role explicitly names the same seniority tier as the job."""
+    r_low = (role_str or '').lower()
+    t_low = (job_title or '').lower()
+    seniority_tokens = (
+        ('principal', 'staff', 'architect', 'director'),
+        ('lead', 'manager'),
+        ('senior', 'sr'),
+    )
+    for group in seniority_tokens:
+        if any(tok in r_low.split() for tok in group) and any(tok in t_low for tok in group):
+            return True
+    return False
+
+
 def _extract_candidate_exp_years(cand: Candidate, intake_data: Optional[Dict[str, Any]] = None) -> Optional[float]:
     raw_val = getattr(cand, 'desired_years_of_experience', None)
     parsed = parse_candidate_experience_years(raw_val)
@@ -338,7 +353,7 @@ def build_recruiter_jobs_queryset(
         if target_roles:
             cand_q = _build_role_q_for_list(target_roles)
             if respect_experience:
-                excl_q = build_candidate_experience_exclude_q(cand_info.get('experience_years'))
+                excl_q = build_candidate_experience_exclude_q(cand_info.get('experience_years'), confirmed_roles=cand_roles)
                 if excl_q is not None:
                     cand_q = cand_q & ~excl_q
             final_q |= cand_q
@@ -352,7 +367,8 @@ def build_recruiter_jobs_queryset(
             ]
             if matching_cands and all(c.get('experience_years') is not None for c in matching_cands):
                 max_exp = max(c['experience_years'] for c in matching_cands)
-                excl_q = build_candidate_experience_exclude_q(max_exp)
+                all_c_roles = [r for c in matching_cands for r in c.get('roles', [])]
+                excl_q = build_candidate_experience_exclude_q(max_exp, confirmed_roles=all_c_roles)
                 if excl_q is not None:
                     role_q = role_q & ~excl_q
         final_q |= role_q
@@ -363,7 +379,7 @@ def build_recruiter_jobs_queryset(
                 continue
             cand_q = _build_role_q_for_list(cand_roles)
             if respect_experience:
-                excl_q = build_candidate_experience_exclude_q(cand_info.get('experience_years'))
+                excl_q = build_candidate_experience_exclude_q(cand_info.get('experience_years'), confirmed_roles=cand_roles)
                 if excl_q is not None:
                     cand_q = cand_q & ~excl_q
             final_q |= cand_q
@@ -405,7 +421,7 @@ def build_recruiter_jobs_queryset(
             app_urls = [e['job_url'].strip() for e in applied_entries if e.get('job_url') and len(e['job_url'].strip()) > 10]
             app_q = Q(id__in=opp_job_ids)
             if app_urls:
-                app_q |= Q(job_url__in=app_urls)
+                app_q |= Q(job_url__in=app_urls) | Q(portal_url__in=app_urls) | Q(direct_apply_url__in=app_urls) | Q(portal_url__in=app_urls) | Q(direct_apply_url__in=app_urls)
             for entry in applied_entries:
                 comp = (entry.get('company_name') or '').strip()
                 role = (entry.get('role_title') or '').strip()
@@ -437,7 +453,7 @@ def build_recruiter_jobs_queryset(
             
             rej_q = Q(id__in=opp_job_ids)
             if rej_urls:
-                rej_q |= Q(job_url__in=rej_urls)
+                rej_q |= Q(job_url__in=rej_urls) | Q(portal_url__in=rej_urls) | Q(direct_apply_url__in=rej_urls) | Q(portal_url__in=rej_urls) | Q(direct_apply_url__in=rej_urls)
             for entry in rejected_entries:
                 comp = (entry.get('company_name') or '').strip()
                 role = (entry.get('role_title') or '').strip()
@@ -456,7 +472,9 @@ def build_recruiter_jobs_queryset(
 
             applied_urls = [e['job_url'].strip() for e in applied_entries if e.get('job_url') and len(e['job_url'].strip()) > 10]
             if applied_urls:
-                qs = qs.exclude(job_url__in=applied_urls)
+                qs = qs.exclude(
+                    Q(job_url__in=applied_urls) | Q(portal_url__in=applied_urls) | Q(direct_apply_url__in=applied_urls)
+                )
 
             for entry in applied_entries:
                 comp = (entry.get('company_name') or '').strip()
@@ -481,7 +499,11 @@ def build_recruiter_jobs_queryset(
     return qs
 
 
-def _is_serialized_job_exp_compatible(job_dict: Dict[str, Any], candidate_years: Optional[float]) -> bool:
+def _is_serialized_job_exp_compatible(
+    job_dict: Dict[str, Any],
+    candidate_years: Optional[float],
+    confirmed_roles: Optional[List[str]] = None,
+) -> bool:
     if candidate_years is None:
         return True
 
@@ -491,7 +513,7 @@ def _is_serialized_job_exp_compatible(job_dict: Dict[str, Any], candidate_years:
             self.experience_min_years = d.get('experience_min_years')
             self.experience_level = d.get('experience_level') or ''
 
-    return is_job_compatible_with_candidate(_JobStub(job_dict), candidate_years)
+    return is_job_compatible_with_candidate(_JobStub(job_dict), candidate_years, confirmed_roles=confirmed_roles)
 
 
 def attach_matching_candidate_context(
@@ -550,7 +572,11 @@ def attach_matching_candidate_context(
             exp_ok = True
             for r in c.get('roles', []):
                 if _candidate_role_matches_job(r, raw_title, raw_target_role, is_assigned_job=is_assigned):
-                    exp_ok = (not respect_experience) or _is_serialized_job_exp_compatible(job, c.get('experience_years'))
+                    exp_ok = (
+                        (not respect_experience)
+                        or _role_has_explicit_seniority_match(r, raw_title)
+                        or _is_serialized_job_exp_compatible(job, c.get('experience_years'))
+                    )
                     if not exp_ok:
                         if is_assigned:
                             fallback_assigned_cands.append((c, r, True))
@@ -610,7 +636,12 @@ def attach_matching_candidate_context(
                             u = u[4:]
                         return u.rstrip('/')
 
-                    job_url_norm = _norm_url(job_url)
+                    job_urls_norm = {
+                        _norm_url(u)
+                        for u in (job_url, job.get('portal_url'), job.get('direct_apply_url'))
+                        if u
+                    }
+                    job_urls_norm.discard('')
 
                     # Fallback check from existing JobLinkEntry records
                     for app in existing_applications:
@@ -620,8 +651,8 @@ def attach_matching_candidate_context(
                             app_role = (app.get('role_title') or '').lower().strip()
                             app_status = (app.get('application_status') or '').lower()
 
-                            # Match by normalized URL or (company + role overlap)
-                            url_match = bool(app_url and job_url_norm and _norm_url(app_url) == job_url_norm)
+                            # Match by normalized URL (primary, portal, or direct URL) or (company + role overlap)
+                            url_match = bool(app_url and job_urls_norm and _norm_url(app_url) in job_urls_norm)
                             comp_match = bool(app_comp and (app_comp in company or company in app_comp) and (app_role in title or app_role in target_role or title in app_role or target_role in app_role))
 
                             if url_match or comp_match:

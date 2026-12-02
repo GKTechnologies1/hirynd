@@ -118,6 +118,7 @@ export const RecruiterJobDiscoveryPage = () => {
 
   // Reject / Dismiss recommendation state
   const [dismissTargetJob, setDismissTargetJob] = useState<any | null>(null);
+  const [overrideDismissCandidateId, setOverrideDismissCandidateId] = useState<string>("");
   const [dismissReason, setDismissReason] = useState("");
   const [dismissComments, setDismissComments] = useState("");
   const [isSubmittingDismiss, setIsSubmittingDismiss] = useState(false);
@@ -193,6 +194,7 @@ export const RecruiterJobDiscoveryPage = () => {
 
   const handleOpenRejectModal = (job: any) => {
     setDismissTargetJob(job);
+    setOverrideDismissCandidateId(job.candidate?.id || job.candidate_id || (filterOptions.candidates.length === 1 ? filterOptions.candidates[0].id : ""));
     setDismissReason("");
     setDismissComments("");
   };
@@ -216,11 +218,11 @@ export const RecruiterJobDiscoveryPage = () => {
       return;
     }
 
-    const candId = dismissTargetJob.candidate?.id || dismissTargetJob.candidate_id;
+    const candId = dismissTargetJob.candidate?.id || dismissTargetJob.candidate_id || overrideDismissCandidateId;
     if (!candId) {
       toast({
         title: "Candidate Required",
-        description: "No candidate associated with this opportunity.",
+        description: "Please select which assigned candidate this rejection applies to.",
         variant: "destructive",
       });
       return;
@@ -1530,6 +1532,26 @@ export const RecruiterJobDiscoveryPage = () => {
               <p className="font-bold text-foreground text-xs">{dismissTargetJob?.title}</p>
               <p className="text-muted-foreground text-[11px]">{dismissTargetJob?.company_name} • {dismissTargetJob?.target_role}</p>
             </div>
+
+            {!(dismissTargetJob?.candidate?.id || dismissTargetJob?.candidate_id) && filterOptions.candidates.length > 0 && (
+              <div className="space-y-1.5">
+                <Label className="text-xs font-semibold">
+                  Candidate <span className="text-rose-500">*</span>
+                </Label>
+                <Select value={overrideDismissCandidateId} onValueChange={setOverrideDismissCandidateId}>
+                  <SelectTrigger className="w-full text-xs">
+                    <SelectValue placeholder="Select candidate..." />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {filterOptions.candidates.map((c) => (
+                      <SelectItem key={c.id} value={c.id} className="text-xs">
+                        {c.name}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
+            )}
 
             <div className="space-y-1.5">
               <Label className="text-xs font-semibold">

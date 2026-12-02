@@ -99,6 +99,10 @@ LEVEL_4_LEAD_PATTERN = re.compile(
     r'\b(?:lead\b|team\s+lead\b|tech\s+lead\b|staff\b|principal\b|chief\b|architect\b|director\b|head\s+of\b|vp\b|vice\s+president|(?:engineer|developer)\s+(?:iv|v)\b|level\s+[45]\b)\b',
     re.IGNORECASE
 )
+LEVEL_3_MANAGER_PATTERN = re.compile(
+    r'\b(?:manager\b|engineering\s+manager\b|it\s+manager\b|hris\s+manager\b|product\s+manager\b|program\s+manager\b|project\s+manager\b)\b',
+    re.IGNORECASE
+)
 LEVEL_3_SENIOR_PATTERN = re.compile(
     r'\b(?:senior\b|sr\.?\b|(?:software|test|qa|sdet|data|devops|cloud|systems|platform|frontend|backend|full[- ]stack)?\s*engineer\s+iii\b|(?:developer|analyst)\s+iii\b|level\s+3\b)\b',
     re.IGNORECASE
@@ -212,13 +216,14 @@ def map_years_to_tier(
 
     # If no numeric years found, infer from title and seniority keywords
     is_lead = bool(LEVEL_4_LEAD_PATTERN.search(title_lower))
+    is_mgr = bool(LEVEL_3_MANAGER_PATTERN.search(title_lower))
     is_senior = bool(LEVEL_3_SENIOR_PATTERN.search(title_lower))
     is_mid = bool(LEVEL_2_MID_PATTERN.search(title_lower)) or bool(LEVEL_2_MID_PATTERN.search(text_lower))
     is_junior = bool(LEVEL_1_ENTRY_PATTERN.search(title_lower)) or bool(LEVEL_1_ENTRY_PATTERN.search(text_lower))
 
     if is_lead:
         return TIER_LEAD_STAFF
-    if is_senior:
+    if is_mgr or is_senior:
         return TIER_SENIOR
     if is_mid:
         return TIER_2_TO_5
@@ -291,6 +296,12 @@ def detect_job_experience(
                     detected_max = None
                 source = "title+description"
                 evidence = f"Leadership/Principal title floor (8+ yrs) applied; JD snippet: {evidence}"
+            elif LEVEL_3_MANAGER_PATTERN.search(clean_title) and detected_min < 6.0:
+                detected_min = 6.0
+                if detected_max is not None and detected_max < 6.0:
+                    detected_max = None
+                source = "title+description"
+                evidence = f"Manager title floor (6+ yrs) applied; JD snippet: {evidence}"
             elif LEVEL_3_SENIOR_PATTERN.search(clean_title) and detected_min < 5.0:
                 detected_min = 5.0
                 if detected_max is not None and detected_max < 5.0:
@@ -337,6 +348,18 @@ def detect_job_experience(
             'max_years': None,
             'matched_phrase': 'Lead / Staff (inferred from title)',
             'evidence': f"Leadership/Staff level identified in title: '{clean_title}'",
+            'confidence': 'medium',
+            'source': 'title',
+            'version': DETECTION_VERSION,
+        }
+
+    if bool(LEVEL_3_MANAGER_PATTERN.search(clean_title)):
+        return {
+            'level': '6+ Years',
+            'min_years': 6,
+            'max_years': None,
+            'matched_phrase': 'Manager (inferred from title)',
+            'evidence': f"Management role identified in title: '{clean_title}'",
             'confidence': 'medium',
             'source': 'title',
             'version': DETECTION_VERSION,
@@ -508,11 +531,20 @@ def compute_max_allowed_years(candidate_years: Optional[float]) -> Optional[floa
     return candidate_years + 2.0
 
 
-def build_candidate_experience_exclude_q(candidate_years: Optional[float]):
+def _confirmed_roles_seniority_flags(confirmed_roles=None) -> Dict[str, bool]:
+    joined = ' '.join(str(r or '').lower() for r in (confirmed_roles or ()))
+    return {
+        'senior': bool(LEVEL_3_SENIOR_PATTERN.search(joined)),
+        'manager': bool(LEVEL_3_MANAGER_PATTERN.search(joined)),
+        'lead': bool(LEVEL_4_LEAD_PATTERN.search(joined)),
+    }
+
+
+def build_candidate_experience_exclude_q(candidate_years: Optional[float], confirmed_roles=None):
     """
     Returns a Django Q object identifying DiscoveredJob rows that are TOO SENIOR
     for a candidate with `candidate_years` experience, or None if unrestricted.
-    Used by `.exclude(q)` on DiscoveredJob querysets.
+    Respects seniority keywords explicitly confirmed in `confirmed_roles`.
     """
     from django.db.models import Q
 
@@ -520,28 +552,57 @@ def build_candidate_experience_exclude_q(candidate_years: Optional[float]):
     if max_allowed is None:
         return None
 
-    excl = Q(experience_min_years__gt=max_allowed)
+    flags = _confirmed_roles_seniority_flags(confirmed_roles)
+    title_terms = []
+    excluded_levels = []
+
     if max_allowed < 5.0:
-        excl |= Q(experience_level__in=[TIER_5_PLUS, TIER_10_PLUS, TIER_SENIOR, TIER_LEAD_STAFF])
-        excl |= Q(
-            title__iregex=r'\b(senior|sr\.?|principal|architect|director|vp|vice\s+president|chief|staff|tech\s+lead|team\s+lead|(?:engineer|developer|analyst)\s+iii|level\s+3)\b'
-        )
-    elif max_allowed < 8.0:
-        excl |= Q(experience_level=TIER_10_PLUS)
-        excl |= Q(title__iregex=r'\b(principal|director|vp|vice\s+president|chief)\b')
-        if max_allowed < 7.0:
-            excl |= Q(experience_level=TIER_LEAD_STAFF)
-            excl |= Q(title__iregex=r'\b(architect|staff|tech\s+lead|team\s+lead|(?:engineer|developer)\s+(?:iv|v)|level\s+[45])\b')
+        if not flags['senior']:
+            title_terms.extend([r'senior', r'sr\.?', r'(?:engineer|developer|analyst)\s+iii', r'level\s+3'])
+            excluded_levels.extend([TIER_5_PLUS, TIER_SENIOR])
+        if not flags['manager']:
+            title_terms.append(r'manager')
+        if not flags['lead']:
+            title_terms.extend([r'principal', r'architect', r'director', r'vp', r'vice\s+president', r'chief', r'staff', r'tech\s+lead', r'team\s+lead'])
+            excluded_levels.extend([TIER_10_PLUS, TIER_LEAD_STAFF])
+        excl = Q(experience_min_years__gt=max_allowed) if not (flags['senior'] or flags['lead'] or flags['manager']) else Q()
+        if excluded_levels:
+            excl |= Q(experience_level__in=excluded_levels)
+        if title_terms:
+            excl |= Q(title__iregex=r'\b(' + '|'.join(title_terms) + r')\b')
+        return excl if excl else None
+
+    excl = Q(experience_min_years__gt=max_allowed)
+    if max_allowed < 8.0:
+        if not flags['lead']:
+            excl |= Q(experience_level=TIER_10_PLUS)
+            excl |= Q(title__iregex=r'\b(principal|director|vp|vice\s+president|chief)\b')
+            if max_allowed < 7.0:
+                excl |= Q(experience_level=TIER_LEAD_STAFF)
+                mgr_part = '' if flags['manager'] else '|manager'
+                excl |= Q(title__iregex=rf'\b(architect|staff|tech\s+lead|team\s+lead{mgr_part}|(?:engineer|developer)\s+(?:iv|v)|level\s+[45])\b')
     return excl
 
 
-def is_job_compatible_with_candidate(job: Any, candidate_years: Optional[float]) -> bool:
+def is_job_compatible_with_candidate(job: Any, candidate_years: Optional[float], confirmed_roles=None) -> bool:
     """
     In-memory equivalent of `build_candidate_experience_exclude_q` for matching a
     single DiscoveredJob against a candidate's experience years.
     """
     max_allowed = compute_max_allowed_years(candidate_years)
     if max_allowed is None:
+        return True
+
+    title_lower = (getattr(job, 'title', '') or '').lower()
+    exp_level = getattr(job, 'experience_level', '') or ''
+    flags = _confirmed_roles_seniority_flags(confirmed_roles)
+
+    is_lead = bool(LEVEL_4_LEAD_PATTERN.search(title_lower))
+    is_mgr = bool(LEVEL_3_MANAGER_PATTERN.search(title_lower))
+    is_senior = bool(LEVEL_3_SENIOR_PATTERN.search(title_lower))
+
+    # Bypass if the candidate explicitly confirmed a role carrying the matching seniority
+    if (is_senior and flags['senior'] and not is_lead) or (is_mgr and flags['manager']) or (is_lead and flags['lead']):
         return True
 
     job_min = getattr(job, 'experience_min_years', None)
@@ -552,13 +613,10 @@ def is_job_compatible_with_candidate(job: Any, candidate_years: Optional[float])
         except (TypeError, ValueError):
             pass
 
-    title_lower = (getattr(job, 'title', '') or '').lower()
-    exp_level = getattr(job, 'experience_level', '') or ''
-
     if max_allowed < 5.0:
         if exp_level in (TIER_5_PLUS, TIER_10_PLUS, TIER_SENIOR, TIER_LEAD_STAFF):
             return False
-        if LEVEL_4_LEAD_PATTERN.search(title_lower) or LEVEL_3_SENIOR_PATTERN.search(title_lower):
+        if is_lead or is_mgr or is_senior:
             return False
     elif max_allowed < 8.0:
         if exp_level == TIER_10_PLUS:
@@ -566,7 +624,7 @@ def is_job_compatible_with_candidate(job: Any, candidate_years: Optional[float])
         if re.search(r'\b(principal|director|vp|vice\s+president|chief)\b', title_lower):
             return False
         if max_allowed < 7.0 and (
-            exp_level == TIER_LEAD_STAFF or LEVEL_4_LEAD_PATTERN.search(title_lower)
+            exp_level == TIER_LEAD_STAFF or is_lead or (is_mgr and not flags['manager'])
         ):
             return False
 

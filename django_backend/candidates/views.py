@@ -119,9 +119,29 @@ POST_CONFIRM_ROLE_STATUSES = {
 
 
 def _strip_role_prefix(title: str) -> str:
+    try:
+        from job_discovery.services.role_provider import clean_role_display
+        cleaned = clean_role_display(str(title or ''))
+        if cleaned:
+            return cleaned
+    except Exception:
+        pass
     import re
-    cleaned = re.sub(r'^\s*(?:\d+[\.\)]\s*|[-*•]\s*)+', '', str(title or '')).strip()
-    return cleaned
+    return re.sub(r'^\s*(?:\d+[\.\)]\s*|[-*•]\s*)+', '', str(title or '')).strip()
+
+
+def _has_recruiter_candidate_access(user, candidate_id) -> bool:
+    """Admins, Team Leads, and Team Managers can manage all; Recruiters only assigned candidates."""
+    if getattr(user, 'role', None) in ('admin', 'team_lead', 'team_manager'):
+        return True
+    if getattr(user, 'role', None) == 'recruiter':
+        from recruiters.models import RecruiterAssignment
+        return RecruiterAssignment.objects.filter(
+            recruiter=user,
+            candidate_id=candidate_id,
+            is_active=True,
+        ).exists()
+    return False
 
 
 @api_view(['GET', 'PATCH'])
@@ -137,14 +157,16 @@ def candidate_detail(request, candidate_id):
         return Response({'error': 'Not found'}, status=status.HTTP_404_NOT_FOUND)
 
     if request.method == 'PATCH':
-        if request.user.role not in ('admin', 'recruiter', 'team_lead', 'team_manager'):
-            return Response({'error': 'Only admins or recruiters can update candidate profile fields.'}, status=status.HTTP_403_FORBIDDEN)
+        if not _has_recruiter_candidate_access(request.user, candidate.id):
+            return Response({'error': 'You do not have permission to update this candidate.'}, status=status.HTTP_403_FORBIDDEN)
         update_fields = []
+        audit_changes = {}
         if 'desired_years_of_experience' in request.data:
             raw_exp = request.data.get('desired_years_of_experience')
             if raw_exp is None or raw_exp == '':
                 candidate.desired_years_of_experience = None
                 update_fields.append('desired_years_of_experience')
+                audit_changes['desired_years_of_experience'] = None
             else:
                 from job_discovery.services.experience_detector import parse_candidate_experience_years
                 parsed_exp = parse_candidate_experience_years(raw_exp)
@@ -155,11 +177,14 @@ def candidate_detail(request, candidate_id):
                     )
                 candidate.desired_years_of_experience = int(round(parsed_exp))
                 update_fields.append('desired_years_of_experience')
+                audit_changes['desired_years_of_experience'] = candidate.desired_years_of_experience
         if 'target_role' in request.data:
             candidate.target_role = str(request.data.get('target_role') or '').strip()
             update_fields.append('target_role')
+            audit_changes['target_role'] = candidate.target_role
         if update_fields:
             candidate.save(update_fields=update_fields)
+            log_action(request.user, 'candidate_updated', str(candidate.id), 'candidate', audit_changes)
 
     return Response(CandidateSerializer(candidate).data)
 
@@ -635,6 +660,9 @@ def add_role(request, candidate_id):
     except Candidate.DoesNotExist:
         return Response({'error': 'Candidate not found'}, status=status.HTTP_404_NOT_FOUND)
 
+    if not _has_recruiter_candidate_access(request.user, candidate.id):
+        return Response({'error': 'You are not assigned to manage this candidate.'}, status=status.HTTP_403_FORBIDDEN)
+
     data = request.data.copy()
     data['candidate'] = candidate_id
     data['suggested_by'] = request.user.id
@@ -667,11 +695,16 @@ def add_role(request, candidate_id):
         serializer.validated_data['candidate_confirmed'] = False
         serializer.validated_data['confirmed_at'] = None
 
-    serializer.save()
+    role_obj = serializer.save()
 
     if proposed_role_id:
         RoleConfirmation.objects.filter(id=proposed_role_id, candidate_id=candidate_id).delete()
 
+    log_action(request.user, 'role_added', str(role_obj.id), 'role_suggestion', {
+        'candidate_id': str(candidate_id),
+        'role_title': role_obj.role_title,
+        'candidate_confirmed': role_obj.candidate_confirmed,
+    })
     return Response(serializer.data, status=status.HTTP_201_CREATED)
 
 
@@ -817,8 +850,16 @@ def delete_proposed_role(request, candidate_id, role_id):
 @api_view(['DELETE'])
 @permission_classes([IsRecruiter])
 def delete_role(request, candidate_id, role_id):
+    if not _has_recruiter_candidate_access(request.user, candidate_id):
+        return Response({'error': 'You are not assigned to manage this candidate.'}, status=status.HTTP_403_FORBIDDEN)
     try:
-        RoleSuggestion.objects.get(id=role_id, candidate_id=candidate_id).delete()
+        role = RoleSuggestion.objects.get(id=role_id, candidate_id=candidate_id)
+        deleted_title = role.role_title
+        role.delete()
+        log_action(request.user, 'role_deleted', str(role_id), 'role_suggestion', {
+            'candidate_id': str(candidate_id),
+            'role_title': deleted_title,
+        })
         return Response({'message': 'Suggested role deleted'})
     except RoleSuggestion.DoesNotExist:
         return Response({'error': 'Suggested role not found'}, status=404)
@@ -827,6 +868,8 @@ def delete_role(request, candidate_id, role_id):
 @api_view(['PUT', 'PATCH'])
 @permission_classes([IsRecruiter])
 def update_role(request, candidate_id, role_id):
+    if not _has_recruiter_candidate_access(request.user, candidate_id):
+        return Response({'error': 'You are not assigned to manage this candidate.'}, status=status.HTTP_403_FORBIDDEN)
     try:
         role = RoleSuggestion.objects.get(id=role_id, candidate_id=candidate_id)
         if 'role_title' in request.data:
@@ -847,6 +890,11 @@ def update_role(request, candidate_id, role_id):
                 role.candidate_confirmed = bool(val)
                 role.confirmed_at = timezone.now() if role.candidate_confirmed else None
         role.save()
+        log_action(request.user, 'role_updated', str(role.id), 'role_suggestion', {
+            'candidate_id': str(candidate_id),
+            'role_title': role.role_title,
+            'candidate_confirmed': role.candidate_confirmed,
+        })
         return Response(RoleSuggestionSerializer(role).data)
     except RoleSuggestion.DoesNotExist:
         return Response({'error': 'Suggested role not found'}, status=404)

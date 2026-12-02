@@ -445,8 +445,9 @@ def get_recruiter_job_discovery_filters(request):
     GET /api/recruiter/job-discovery/filters/
     Returns filter choices populated directly from recruiter's actual candidate data.
     """
+    respect_experience = (request.GET.get('experience_match', 'strict').strip().lower() != 'all')
     scope = get_recruiter_assigned_scope(request.user)
-    qs = build_recruiter_jobs_queryset(request.user)
+    qs = build_recruiter_jobs_queryset(request.user, respect_experience=respect_experience)
 
     sources = sorted(list(set(qs.values_list('source_portal', flat=True).distinct().exclude(source_portal=''))))
     locations = sorted(list(set(loc for loc in qs.values_list('state', flat=True).distinct() if loc)))
@@ -507,10 +508,11 @@ def mark_job_as_applied(request, job_id):
 
     # Check for existing matching application for this candidate
     existing = None
-    if job.job_url:
+    url_candidates = [u.strip() for u in (job.direct_apply_url, job.job_url, job.portal_url) if u and u.strip()]
+    if url_candidates:
         existing = JobLinkEntry.objects.filter(
             candidate=candidate,
-            job_url=job.job_url
+            job_url__in=url_candidates
         ).first()
 
     if not existing and job.company_name and job.target_role:
@@ -589,7 +591,7 @@ def mark_job_as_applied(request, job_id):
         candidate=candidate,
         company_name=job.company_name,
         role_title=job.title,
-        job_url=job.job_url or '',
+        job_url=job.direct_apply_url or job.job_url or '',
         job_description=job.job_description or '',
         application_status='applied',
         employment_type=emp_val,

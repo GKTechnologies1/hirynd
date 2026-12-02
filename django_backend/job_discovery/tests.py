@@ -1077,4 +1077,60 @@ class BugfixRegressionTests(TestCase):
         self.assertTrue(saved.is_direct_apply)
         self.assertEqual(saved.direct_apply_url, 'https://boards.greenhouse.io/acme/jobs/555')
 
+    def test_manager_floor_query_clustering_and_portal_url_applied_exclusion(self):
+        from job_discovery.services.experience_detector import detect_job_experience
+        from job_discovery.scraper.parser_utils import build_actor_search_term
+        from recruiters.models import JobLinkEntry, DailySubmissionLog
+        from django.utils import timezone
+
+        # 1. Manager title floor (>= 6 yrs with understated JD AND when inferred from title)
+        det_mgr = detect_job_experience('Requires 2+ years of Workday experience.', title='Workday Manager')
+        self.assertIsNotNone(det_mgr)
+        self.assertGreaterEqual(det_mgr['min_years'], 6)
+        det_mgr_title = detect_job_experience('Join our collaborative Workday delivery practice.', title='Workday Manager')
+        self.assertIsNotNone(det_mgr_title)
+        self.assertGreaterEqual(det_mgr_title['min_years'], 6)
+
+        # 2. Oracle/Workday role query clustering shares normalized key across variants
+        self.assertEqual(
+            build_actor_search_term('8. Oracle HCM Techno-Functional Consultant'),
+            build_actor_search_term('Oracle HCM Functional Analyst'),
+        )
+
+        # 3. Applied JobLinkEntry saved with portal wrapper still excludes upgraded direct-URL DiscoveredJob
+        portal_link = 'https://www.indeed.com/viewjob?jk=already_applied_1'
+        direct_link = 'https://boards.greenhouse.io/acme/jobs/already_applied_1'
+        job = DiscoveredJob.objects.create(
+            job_id='applied_portal_check_1',
+            content_hash='applied_portal_hash_1',
+            title='Workday Integration Specialist',
+            company_name='Acme',
+            target_role='Workday Integration Consultant',
+            job_url=direct_link,
+            direct_apply_url=direct_link,
+            portal_url=portal_link,
+            is_direct_apply=True,
+            experience_level='2–5 Years',
+            experience_min_years=2,
+            source_portal='indeed',
+        )
+        log = DailySubmissionLog.objects.create(
+            candidate=self.candidate,
+            recruiter=self.recruiter,
+            log_date=timezone.now().date(),
+        )
+        JobLinkEntry.objects.create(
+            submission_log=log,
+            candidate=self.candidate,
+            company_name='Acme',
+            role_title='Workday Integration Specialist',
+            job_url=portal_link,
+            application_status='applied',
+        )
+        self.client.force_authenticate(user=self.recruiter)
+        res = self.client.get(f'/api/recruiter/job-discovery/jobs/?candidate_id={self.candidate.id}&status=NOT_APPLIED')
+        self.assertEqual(res.status_code, status.HTTP_200_OK)
+        returned_ids = [str(r['id']) for r in res.data['results']]
+        self.assertNotIn(str(job.id), returned_ids)
+
 

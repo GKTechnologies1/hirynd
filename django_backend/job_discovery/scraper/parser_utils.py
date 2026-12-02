@@ -208,23 +208,32 @@ def strip_role_noise(role: str) -> str:
 def build_actor_search_term(role: str) -> str:
     """
     Produces a clean, high-yield search query for external job boards.
-    Compresses overly specific 5+ word role strings (e.g. '11. Oracle HCM Reporting And Extracts Developer')
-    into concise search terms ('Oracle HCM Reporting') so boards actually return matching jobs.
+    Compresses overly specific role variants (e.g. '11. Oracle HCM Reporting And Extracts Developer'
+    or 'Oracle HCM Techno-Functional Consultant') into shared high-yield queries so sibling
+    roles cluster and avoid redundant Apify billing.
     """
     cleaned = strip_role_noise(role)
     if not cleaned:
         return js_trim(role or '')
     words = cleaned.split()
-    if len(words) <= 3:
-        return cleaned
-
-    # Keep platform + distinctive keywords + role family (at most 3-4 words)
     lower_words = [w.lower() for w in words]
+
     if lower_words[0] in ENTERPRISE_PLATFORMS or any(p in lower_words for p in ENTERPRISE_PLATFORMS):
-        core = [w for w in words if w.lower() not in {'techno', 'and', 'with', 'focus', 'redwood', 'extracts', 'management'}]
+        noise_words = {'techno', 'and', 'with', 'focus', 'redwood', 'extracts', 'management'}
+        def _is_noise_or_modifier(token: str) -> bool:
+            parts = [p for p in token.lower().split('-') if p]
+            return bool(parts) and all(p in noise_words or p in ROLE_MODIFIER_WORDS for p in parts)
+
+        core = [w for w in words if not all(p in noise_words for p in w.lower().split('-'))]
+        # Drop pure noise/modifier compound words (e.g. 'Techno-Functional Consultant') when >=2 core words remain
+        while len(core) > 2 and _is_noise_or_modifier(core[-1]):
+            core.pop()
         if len(core) > 3:
             return ' '.join(core[:3])
         return ' '.join(core) if core else cleaned
+
+    if len(words) <= 3:
+        return cleaned
     return ' '.join(words[:3])
 
 

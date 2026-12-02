@@ -98,7 +98,7 @@ def run_scheduled_job_discovery(force: bool = False, jobs_per_role: int = None, 
             {'role': 'Product Manager', 'limit': jobs_per_role},
         ]
 
-    sources = os.getenv('SCRAPE_SOURCES', 'linkedin,indeed,glassdoor,dice').split(',')
+    sources = os.getenv('SCRAPE_SOURCES', 'ats_direct,linkedin,indeed,glassdoor,dice').split(',')
     sources = [s.strip() for s in sources if s.strip()]
 
     # 5. Create new ScraperExecution record

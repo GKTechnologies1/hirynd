@@ -672,6 +672,16 @@ export const AdminJobDiscoveryPage = () => {
                             <span className="text-slate-600 font-medium text-[11px] truncate max-w-[150px]">
                               {job.company_name}
                             </span>
+                            {job.is_direct_apply && (
+                              <Badge variant="outline" className="text-[9px] px-1.5 py-0 bg-emerald-50 text-emerald-700 border-emerald-200 font-semibold">
+                                Direct Site
+                              </Badge>
+                            )}
+                            {job.is_easy_apply && (
+                              <Badge variant="outline" className="text-[9px] px-1.5 py-0 bg-amber-50 text-amber-700 border-amber-200 font-medium">
+                                Easy Apply
+                              </Badge>
+                            )}
                             {job.detected_restrictions && job.detected_restrictions.length > 0 && (
                               <JobRestrictionBadges restrictions={job.detected_restrictions} compact />
                             )}
@@ -896,31 +906,53 @@ export const AdminJobDiscoveryPage = () => {
                 {/* External Application Link Bar */}
                 <div className="p-3 bg-slate-50 rounded-lg border border-slate-200 flex flex-col sm:flex-row items-center justify-between gap-3">
                   <div className="space-y-0.5 w-full sm:w-auto">
-                    <span className="font-semibold text-slate-800 text-xs block">Official Job Application Link:</span>
+                    <div className="flex items-center gap-2">
+                      <span className="font-semibold text-slate-800 text-xs">Official Job Application Link:</span>
+                      {selectedJob.is_direct_apply && (
+                        <Badge variant="outline" className="text-[9px] px-1.5 py-0 bg-emerald-50 text-emerald-700 border-emerald-200 font-semibold">
+                          Direct Company Career Link
+                        </Badge>
+                      )}
+                      {selectedJob.is_easy_apply && (
+                        <Badge variant="outline" className="text-[9px] px-1.5 py-0 bg-amber-50 text-amber-700 border-amber-200 font-medium">
+                          Easy Apply
+                        </Badge>
+                      )}
+                    </div>
                     <span className="text-slate-500 text-[11px] block truncate max-w-sm">
-                      {selectedJob.job_url || "Direct portal link"}
+                      {selectedJob.direct_apply_url || selectedJob.job_url || "Direct portal link"}
                     </span>
+                    {selectedJob.portal_url && selectedJob.portal_url !== (selectedJob.direct_apply_url || selectedJob.job_url) && (
+                      <a
+                        href={safeUrl(selectedJob.portal_url)}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="text-[10px] text-primary hover:underline inline-flex items-center gap-1"
+                      >
+                        Also listed on {selectedJob.source_portal || "portal"} <ExternalLink className="h-2.5 w-2.5" />
+                      </a>
+                    )}
                   </div>
                   <div className="flex items-center gap-2 w-full sm:w-auto">
-                    {selectedJob.job_url && (
+                    {(selectedJob.direct_apply_url || selectedJob.job_url) && (
                       <Button
                         variant="outline"
                         size="sm"
-                        onClick={() => handleCopyLink(selectedJob.job_url)}
+                        onClick={() => handleCopyLink(selectedJob.direct_apply_url || selectedJob.job_url)}
                         className="h-8 text-xs px-2.5"
                       >
                         {copiedUrl ? <Check className="h-3.5 w-3.5 mr-1 text-green-600" /> : <Copy className="h-3.5 w-3.5 mr-1" />}
                         {copiedUrl ? "Copied" : "Copy"}
                       </Button>
                     )}
-                    {selectedJob.job_url ? (
+                    {(selectedJob.direct_apply_url || selectedJob.job_url) ? (
                       <a
-                        href={safeUrl(selectedJob.job_url)}
+                        href={safeUrl(selectedJob.direct_apply_url || selectedJob.job_url)}
                         target="_blank"
                         rel="noopener noreferrer"
                         className="inline-flex items-center justify-center rounded-md font-medium text-xs h-8 px-3.5 bg-primary text-primary-foreground hover:bg-primary/90"
                       >
-                        Apply on {selectedJob.source_portal || "Portal"}
+                        {selectedJob.is_direct_apply ? "Apply on Company Site" : `Apply on ${selectedJob.source_portal || "Portal"}`}
                         <ExternalLink className="h-3.5 w-3.5 ml-1.5" />
                       </a>
                     ) : (

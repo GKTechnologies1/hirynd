@@ -249,11 +249,15 @@ def upsert_scraped_job(job: NormalizedJob, target_role: str, execution: ScraperE
         raw_url = 'https://' + raw_url
 
     canonical_job = None
-    # Tier 2: Check by canonical application URL (handling trailing slash differences)
+    # Tier 2: Check by canonical application URL (handling trailing slash differences across job_url/direct/portal)
     if raw_url and len(raw_url) > 10:
         url_stripped = raw_url.rstrip('/')
+        url_variants = {raw_url, url_stripped, f"{url_stripped}/"}
+        if safe_portal_url and len(safe_portal_url) > 10:
+            ps = safe_portal_url.rstrip('/')
+            url_variants.update({safe_portal_url, ps, f"{ps}/"})
         canonical_job = DiscoveredJob.objects.filter(
-            Q(job_url=raw_url) | Q(job_url=url_stripped) | Q(job_url=f"{url_stripped}/")
+            Q(job_url__in=url_variants) | Q(direct_apply_url__in=url_variants) | Q(portal_url__in=url_variants)
         ).first()
 
     # Tier 3: Check by content_hash across different jobs/portals
