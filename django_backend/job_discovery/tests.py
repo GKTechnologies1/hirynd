@@ -1190,4 +1190,44 @@ class BugfixRegressionTests(TestCase):
         self.assertEqual(cost_rec.cost_usd, Decimal('0.3896'))
         self.assertEqual(exec_obj.total_cost_usd, Decimal('0.3896'))
 
+    def test_list_executions_pagination_and_filters(self):
+        from datetime import timedelta
+        from job_discovery.models import ScraperExecution
+
+        base_time = timezone.now() - timedelta(days=5)
+        for i in range(25):
+            ScraperExecution.objects.create(
+                trigger_type='scheduled' if i % 2 == 0 else 'manual',
+                status='completed' if i % 3 != 0 else 'failed',
+                started_at=base_time + timedelta(hours=i),
+            )
+
+        self.client.force_authenticate(user=self.recruiter)
+
+        # Page 1 and Page 2 should allow traversing all 25+ runs
+        res_p1 = self.client.get('/api/admin/job-scraper/executions/?page=1&page_size=20')
+        self.assertEqual(res_p1.status_code, status.HTTP_200_OK)
+        self.assertGreaterEqual(res_p1.data['count'], 25)
+        self.assertEqual(len(res_p1.data['results']), 20)
+        self.assertEqual(res_p1.data['current_page'], 1)
+        self.assertGreaterEqual(res_p1.data['num_pages'], 2)
+
+        res_p2 = self.client.get('/api/admin/job-scraper/executions/?page=2&page_size=20')
+        self.assertEqual(res_p2.status_code, status.HTTP_200_OK)
+        self.assertEqual(res_p2.data['current_page'], 2)
+        self.assertGreaterEqual(len(res_p2.data['results']), 5)
+
+        # Filter by trigger_type=scheduled and status=completed
+        res_sched = self.client.get('/api/admin/job-scraper/executions/?trigger_type=scheduled&status=completed&page_size=50')
+        self.assertEqual(res_sched.status_code, status.HTTP_200_OK)
+        self.assertTrue(len(res_sched.data['results']) >= 8)
+        self.assertTrue(all(r['trigger_type'] == 'scheduled' and r['status'] == 'completed' for r in res_sched.data['results']))
+
+        # Invalid page / out-of-bounds page_size are handled safely without 500
+        res_bad = self.client.get('/api/admin/job-scraper/executions/?page=abc&page_size=500')
+        self.assertEqual(res_bad.status_code, status.HTTP_200_OK)
+        self.assertEqual(res_bad.data['current_page'], 1)
+        self.assertEqual(res_bad.data['page_size'], 100)
+
+
 

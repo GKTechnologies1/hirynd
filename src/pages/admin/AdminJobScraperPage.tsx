@@ -10,6 +10,9 @@ import { Progress } from "@/components/ui/progress";
 import {
   Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, DialogFooter
 } from "@/components/ui/dialog";
+import {
+  Select, SelectContent, SelectItem, SelectTrigger, SelectValue
+} from "@/components/ui/select";
 import { useToast } from "@/hooks/use-toast";
 import { formatDate, formatDateTime } from "@/lib/utils";
 import { ScraperSessionReportModal } from "@/components/admin/ScraperSessionReportModal";
@@ -18,7 +21,8 @@ import { VisaGradeBadge } from "@/components/visa/VisaGradeBadge";
 import {
   Compass, Play, RefreshCw, Plus, Trash2, CheckCircle2,
   XCircle, Clock, AlertTriangle, Layers, Database, Building2,
-  Search, ShieldCheck, Award, ExternalLink, X, Info, Globe, DollarSign
+  Search, ShieldCheck, Award, ExternalLink, X, Info, Globe, DollarSign,
+  ChevronLeft, ChevronRight
 } from "lucide-react";
 
 interface RoleConfig {
@@ -101,6 +105,12 @@ export const AdminJobScraperPage = () => {
   const [activeExecution, setActiveExecution] = useState<any>(null);
   const [executions, setExecutions] = useState<any[]>([]);
   const [loadingExecutions, setLoadingExecutions] = useState(false);
+  const [execPage, setExecPage] = useState(1);
+  const [execPageSize, setExecPageSize] = useState(20);
+  const [execTotalCount, setExecTotalCount] = useState(0);
+  const [execTotalPages, setExecTotalPages] = useState(1);
+  const [execTriggerFilter, setExecTriggerFilter] = useState<string>("all");
+  const [execStatusFilter, setExecStatusFilter] = useState<string>("all");
   const [selectedExecutionModal, setSelectedExecutionModal] = useState<any>(null);
   const [costModalOpen, setCostModalOpen] = useState(false);
 
@@ -138,10 +148,20 @@ export const AdminJobScraperPage = () => {
   const fetchExecutions = useCallback(async () => {
     setLoadingExecutions(true);
     try {
-      const res = await jobScraperApi.executions({ page_size: 15 });
-      setExecutions(res.data?.results || []);
+      const params: { page: number; page_size: number; trigger_type?: string; status?: string } = {
+        page: execPage,
+        page_size: execPageSize,
+      };
+      if (execTriggerFilter !== "all") params.trigger_type = execTriggerFilter;
+      if (execStatusFilter !== "all") params.status = execStatusFilter;
 
-      const running = (res.data?.results || []).find((e: any) => e.status === "running" || e.status === "pending");
+      const res = await jobScraperApi.executions(params);
+      const list = res.data?.results || [];
+      setExecutions(list);
+      setExecTotalCount(res.data?.count ?? list.length);
+      setExecTotalPages(Math.max(1, res.data?.num_pages || 1));
+
+      const running = list.find((e: any) => e.status === "running" || e.status === "pending");
       if (running) {
         setActiveExecution(running);
       }
@@ -150,14 +170,17 @@ export const AdminJobScraperPage = () => {
     } finally {
       setLoadingExecutions(false);
     }
-  }, []);
+  }, [execPage, execPageSize, execTriggerFilter, execStatusFilter]);
 
   useEffect(() => {
     fetchDbRoles();
     fetchCompanies("");
-    fetchExecutions();
     jobScraperApi.quota().then((res) => setQuotaStatus(res.data)).catch(() => {});
-  }, [fetchDbRoles, fetchCompanies, fetchExecutions]);
+  }, [fetchDbRoles, fetchCompanies]);
+
+  useEffect(() => {
+    fetchExecutions();
+  }, [fetchExecutions]);
 
   // Polling for active execution
   useEffect(() => {
@@ -876,25 +899,80 @@ export const AdminJobScraperPage = () => {
 
       {/* Execution History Table */}
       <Card className="border-slate-200 shadow-xs">
-        <CardHeader className="pb-3 flex flex-row items-center justify-between">
+        <CardHeader className="pb-3 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
           <div>
             <CardTitle className="text-base flex items-center gap-2">
               <Clock className="h-4 w-4 text-slate-500" />
               Scraper Execution History
+              {execTotalCount > 0 && (
+                <Badge variant="secondary" className="text-[11px] font-medium">
+                  {execTotalCount} total
+                </Badge>
+              )}
             </CardTitle>
             <CardDescription className="text-xs">
               Audit log of scraping runs, role breakdown, recruiter distribution, and metered costs.
             </CardDescription>
           </div>
-          <Button
-            variant="outline"
-            size="sm"
-            onClick={() => setCostModalOpen(true)}
-            className="h-8 text-xs font-semibold flex items-center gap-1.5 border-emerald-300 text-emerald-800 bg-emerald-50 hover:bg-emerald-100"
-          >
-            <DollarSign className="h-3.5 w-3.5 text-emerald-600" />
-            Financial & Cost Analytics
-          </Button>
+          <div className="flex flex-wrap items-center gap-2">
+            <Select
+              value={execTriggerFilter}
+              onValueChange={(val) => {
+                setExecTriggerFilter(val);
+                setExecPage(1);
+              }}
+            >
+              <SelectTrigger className="h-8 w-[135px] text-xs">
+                <SelectValue placeholder="All Triggers" />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="all">All Triggers</SelectItem>
+                <SelectItem value="scheduled">Scheduled</SelectItem>
+                <SelectItem value="manual">Manual</SelectItem>
+              </SelectContent>
+            </Select>
+
+            <Select
+              value={execStatusFilter}
+              onValueChange={(val) => {
+                setExecStatusFilter(val);
+                setExecPage(1);
+              }}
+            >
+              <SelectTrigger className="h-8 w-[135px] text-xs">
+                <SelectValue placeholder="All Statuses" />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="all">All Statuses</SelectItem>
+                <SelectItem value="completed">Completed</SelectItem>
+                <SelectItem value="running">Running</SelectItem>
+                <SelectItem value="pending">Pending</SelectItem>
+                <SelectItem value="failed">Failed</SelectItem>
+              </SelectContent>
+            </Select>
+
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={fetchExecutions}
+              disabled={loadingExecutions}
+              className="h-8 text-xs"
+              title="Refresh execution history"
+            >
+              <RefreshCw className={`h-3.5 w-3.5 mr-1 ${loadingExecutions ? "animate-spin" : ""}`} />
+              Refresh
+            </Button>
+
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => setCostModalOpen(true)}
+              className="h-8 text-xs font-semibold flex items-center gap-1.5 border-emerald-300 text-emerald-800 bg-emerald-50 hover:bg-emerald-100"
+            >
+              <DollarSign className="h-3.5 w-3.5 text-emerald-600" />
+              Financial & Cost Analytics
+            </Button>
+          </div>
         </CardHeader>
         <CardContent>
           <div className="rounded-md border border-slate-200 overflow-x-auto">
@@ -987,6 +1065,61 @@ export const AdminJobScraperPage = () => {
                 )}
               </tbody>
             </table>
+          </div>
+
+          {/* Pagination */}
+          <div className="flex flex-col sm:flex-row items-center justify-between gap-3 pt-4 text-xs text-slate-600">
+            <div>
+              Showing {executions.length > 0 ? (execPage - 1) * execPageSize + 1 : 0} to{" "}
+              {Math.min(execPage * execPageSize, execTotalCount)} of {execTotalCount} entries
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="flex items-center gap-1.5 mr-2">
+                <span className="text-slate-500">Rows:</span>
+                <Select
+                  value={String(execPageSize)}
+                  onValueChange={(val) => {
+                    setExecPageSize(Number(val));
+                    setExecPage(1);
+                  }}
+                >
+                  <SelectTrigger className="h-8 w-[72px] text-xs">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="15">15</SelectItem>
+                    <SelectItem value="20">20</SelectItem>
+                    <SelectItem value="50">50</SelectItem>
+                    <SelectItem value="100">100</SelectItem>
+                  </SelectContent>
+                </Select>
+              </div>
+
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => setExecPage((p) => Math.max(1, p - 1))}
+                disabled={execPage <= 1 || loadingExecutions}
+                className="h-8 px-2.5 text-xs"
+              >
+                <ChevronLeft className="h-4 w-4 mr-1" />
+                Previous
+              </Button>
+              <span className="px-2 font-medium text-slate-700">
+                {execPage} / {execTotalPages}
+              </span>
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => setExecPage((p) => Math.min(execTotalPages, p + 1))}
+                disabled={execPage >= execTotalPages || loadingExecutions}
+                className="h-8 px-2.5 text-xs"
+              >
+                Next
+                <ChevronRight className="h-4 w-4 ml-1" />
+              </Button>
+            </div>
           </div>
         </CardContent>
       </Card>
