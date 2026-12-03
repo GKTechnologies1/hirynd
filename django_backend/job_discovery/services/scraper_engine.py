@@ -18,7 +18,12 @@ from ..models import ScraperExecution, DiscoveredJob, ScraperCostRecord
 from ..config.constants import SOURCES, SUPPORTED_SITES, DEDICATED_SITES
 from ..core import conf
 from ..scraper.job_parser import parse_job, NormalizedJob
-from ..scraper.parser_utils import actor_title_keywords, title_matches_role
+from ..scraper.parser_utils import (
+    actor_title_keywords,
+    build_actor_search_term,
+    title_matches_role,
+)
+from ..scraper.ats_direct_scraper import fetch_direct_ats_jobs
 from ..scraper import apify_client as apify
 
 logger = logging.getLogger('job_discovery')
@@ -54,11 +59,24 @@ def get_actor_for_source(source: str) -> Optional[str]:
     return DEFAULT_ACTORS.get(source)
 
 
-def build_actor_input(source: str, query: str, limit: int = 15, freshness_days: int = 7, sites: Optional[List[str]] = None) -> Optional[Dict[str, Any]]:
+def build_actor_input(
+    source: str,
+    query: str,
+    limit: int = 15,
+    freshness_days: Optional[int] = None,
+    sites: Optional[List[str]] = None,
+) -> Optional[Dict[str, Any]]:
     """Builds the input JSON for the specific Apify actor."""
     actor_id = get_actor_for_source(source)
     if not actor_id:
         return None
+
+    if freshness_days is None:
+        raw_freshness = os.getenv('SCRAPER_FRESHNESS_DAYS', '3').strip()
+        freshness_days = int(raw_freshness) if raw_freshness.isdigit() else 3
+    freshness_days = max(1, freshness_days)
+
+    clean_query = build_actor_search_term(query) or query
 
     if source in SUPPORTED_SITES:
         effective_sites = sites if sites else [source]
@@ -66,7 +84,7 @@ def build_actor_input(source: str, query: str, limit: int = 15, freshness_days: 
         return {
             'actorId': actor_id,
             'input': {
-                'searchTerm': query,
+                'searchTerm': clean_query,
                 'location': 'United States',
                 'sites': effective_sites,
                 'maxResults': scaled_max_results,
@@ -79,7 +97,7 @@ def build_actor_input(source: str, query: str, limit: int = 15, freshness_days: 
         return {
             'actorId': actor_id,
             'input': {
-                'searchQueries': [query],
+                'searchQueries': [clean_query],
                 'maxResultsPerQuery': min(limit, 100),
                 'fetchDescription': True,
             }
@@ -88,7 +106,7 @@ def build_actor_input(source: str, query: str, limit: int = 15, freshness_days: 
         return {
             'actorId': actor_id,
             'input': {
-                'keyword': query,
+                'keyword': clean_query,
                 'maxResults': limit,
             }
         }
@@ -96,7 +114,7 @@ def build_actor_input(source: str, query: str, limit: int = 15, freshness_days: 
         return {
             'actorId': actor_id,
             'input': {
-                'query': f'"{query}"',
+                'query': f'"{clean_query}"',
                 'maxResults': limit,
             }
         }
@@ -104,7 +122,7 @@ def build_actor_input(source: str, query: str, limit: int = 15, freshness_days: 
         return {
             'actorId': actor_id,
             'input': {
-                'title': query,
+                'title': clean_query,
                 'maxItems': limit,
             }
         }
@@ -152,29 +170,50 @@ def upsert_scraped_job(job: NormalizedJob, target_role: str, execution: ScraperE
     from .restriction_detector import detect_job_restrictions
     from .experience_detector import detect_job_experience
 
+    safe_title = (str(job.title).strip()[:300]) if job.title else ''
+    safe_company = (str(job.companyName).strip()[:255]) if job.companyName else ''
+    safe_company_norm = (str(job.companyNameNorm).strip()[:255]) if job.companyNameNorm else ''
+    safe_target_role = (str(target_role).strip()[:150]) if target_role else ''
+    safe_loc = (str(job.locationRaw)[:300]) if job.locationRaw else ''
+    safe_city = (str(job.city)[:100]) if job.city else ''
+    safe_state = (str(job.state)[:100]) if job.state else ''
+    safe_state_code = (str(job.stateCode)[:10]) if job.stateCode else ''
+    safe_portal_url = str(job.portalUrl).strip() if getattr(job, 'portalUrl', None) else ''
+    safe_direct_url = str(job.directApplyUrl).strip() if getattr(job, 'directApplyUrl', None) else ''
+    is_easy = bool(getattr(job, 'isEasyApply', False))
+    is_direct = bool(getattr(job, 'isDirectApply', False))
+
     # Tier 1: Check if this exact job_id was already saved
     existing = DiscoveredJob.objects.filter(job_id=job.jobId).first()
 
     if existing:
-        existing.title = job.title or existing.title
-        existing.company_name = job.companyName or existing.company_name
-        existing.company_name_norm = job.companyNameNorm or existing.company_name_norm
-        existing.target_role = target_role or existing.target_role
+        existing.title = safe_title or existing.title
+        existing.company_name = safe_company or existing.company_name
+        existing.company_name_norm = safe_company_norm or existing.company_name_norm
+        existing.target_role = safe_target_role or existing.target_role
         raw_url = str(job.jobUrl).strip() if job.jobUrl else ''
         if raw_url and not (raw_url.startswith('http://') or raw_url.startswith('https://')):
             raw_url = 'https://' + raw_url
-        if raw_url:
+        if safe_portal_url:
+            existing.portal_url = safe_portal_url
+        if safe_direct_url:
+            existing.direct_apply_url = safe_direct_url
+            existing.job_url = safe_direct_url
+            existing.is_direct_apply = True
+        elif raw_url and not existing.direct_apply_url:
             existing.job_url = raw_url
+            existing.is_direct_apply = is_direct or existing.is_direct_apply
+        existing.is_easy_apply = is_easy
         if job.jobDescription:
             existing.job_description = str(job.jobDescription)
-        if job.locationRaw:
-            existing.location_raw = str(job.locationRaw)
-        if job.city:
-            existing.city = str(job.city)
-        if job.state:
-            existing.state = str(job.state)
-        if job.stateCode:
-            existing.state_code = str(job.stateCode)
+        if safe_loc:
+            existing.location_raw = safe_loc
+        if safe_city:
+            existing.city = safe_city
+        if safe_state:
+            existing.state = safe_state
+        if safe_state_code:
+            existing.state_code = safe_state_code
         existing.is_remote = job.isRemote
         existing.is_hybrid = job.isHybrid
         if job.salaryMin is not None:
@@ -193,14 +232,14 @@ def upsert_scraped_job(job: NormalizedJob, target_role: str, execution: ScraperE
             existing.date_posted = p_date
         existing.execution = execution
         existing.detected_restrictions = detect_job_restrictions(
-            f"{existing.title} {target_role} {existing.job_description or ''}"
+            f"{existing.title} {safe_target_role} {existing.job_description or ''}"
         )
         exp_res = detect_job_experience(existing.job_description, title=existing.title)
         if exp_res:
             existing.experience_level = exp_res.get('level') or existing.experience_level
             existing.experience_min_years = exp_res.get('min_years')
             existing.experience_max_years = exp_res.get('max_years')
-            existing.experience_raw = exp_res.get('matched_phrase') or ''
+            existing.experience_raw = (exp_res.get('matched_phrase') or '')[:255]
         existing.save()
         return 'updated'
 
@@ -210,11 +249,15 @@ def upsert_scraped_job(job: NormalizedJob, target_role: str, execution: ScraperE
         raw_url = 'https://' + raw_url
 
     canonical_job = None
-    # Tier 2: Check by canonical application URL (handling trailing slash differences)
+    # Tier 2: Check by canonical application URL (handling trailing slash differences across job_url/direct/portal)
     if raw_url and len(raw_url) > 10:
         url_stripped = raw_url.rstrip('/')
+        url_variants = {raw_url, url_stripped, f"{url_stripped}/"}
+        if safe_portal_url and len(safe_portal_url) > 10:
+            ps = safe_portal_url.rstrip('/')
+            url_variants.update({safe_portal_url, ps, f"{ps}/"})
         canonical_job = DiscoveredJob.objects.filter(
-            Q(job_url=raw_url) | Q(job_url=url_stripped) | Q(job_url=f"{url_stripped}/")
+            Q(job_url__in=url_variants) | Q(direct_apply_url__in=url_variants) | Q(portal_url__in=url_variants)
         ).first()
 
     # Tier 3: Check by content_hash across different jobs/portals
@@ -222,11 +265,11 @@ def upsert_scraped_job(job: NormalizedJob, target_role: str, execution: ScraperE
         canonical_job = DiscoveredJob.objects.filter(content_hash=job.contentHash).first()
 
     # Tier 4: Check by normalized company or company name + exact title
-    if not canonical_job and job.title and (job.companyNameNorm or job.companyName):
-        comp_norm = job.companyNameNorm or job.companyName.lower().strip()
+    if not canonical_job and safe_title and (safe_company_norm or safe_company):
+        comp_norm = safe_company_norm or safe_company.lower()
         canonical_job = DiscoveredJob.objects.filter(
-            Q(company_name_norm__iexact=comp_norm) | Q(company_name__iexact=job.companyName),
-            title__iexact=job.title.strip()
+            Q(company_name_norm__iexact=comp_norm) | Q(company_name__iexact=safe_company),
+            title__iexact=safe_title
         ).first()
 
     if canonical_job and canonical_job.is_duplicate and canonical_job.canonical_job:
@@ -249,42 +292,46 @@ def upsert_scraped_job(job: NormalizedJob, target_role: str, execution: ScraperE
             pass
 
     desc_content = str(job.jobDescription) if job.jobDescription else ''
-    restrictions = detect_job_restrictions(f"{job.title} {target_role} {desc_content}")
-    exp_res = detect_job_experience(desc_content, title=job.title)
+    restrictions = detect_job_restrictions(f"{safe_title} {safe_target_role} {desc_content}")
+    exp_res = detect_job_experience(desc_content, title=safe_title)
     exp_lvl = exp_res.get('level') if exp_res else None
     exp_min = exp_res.get('min_years') if exp_res else None
     exp_max = exp_res.get('max_years') if exp_res else None
-    exp_raw = exp_res.get('matched_phrase') if exp_res else ''
+    exp_raw = (exp_res.get('matched_phrase') or '')[:255] if exp_res else ''
 
     try:
         DiscoveredJob.objects.create(
-            job_id=job.jobId,
+            job_id=job.jobId[:255],
             content_hash=job.contentHash,
             is_duplicate=is_duplicate,
             canonical_job=canonical_job,
-            title=job.title,
-            company_name=job.companyName,
-            company_name_norm=job.companyNameNorm,
-            target_role=target_role,
+            title=safe_title,
+            company_name=safe_company,
+            company_name_norm=safe_company_norm,
+            target_role=safe_target_role,
             job_url=raw_url,
+            portal_url=safe_portal_url or None,
+            direct_apply_url=safe_direct_url or None,
+            is_easy_apply=is_easy,
+            is_direct_apply=is_direct,
             job_description=desc_content,
-            location_raw=str(job.locationRaw) if job.locationRaw else '',
-            city=str(job.city) if job.city else '',
-            state=str(job.state) if job.state else '',
-            state_code=str(job.stateCode) if job.stateCode else '',
+            location_raw=safe_loc,
+            city=safe_city,
+            state=safe_state,
+            state_code=safe_state_code,
             country='USA',
             is_remote=job.isRemote,
             is_hybrid=job.isHybrid,
             salary_min=sal_min,
             salary_max=sal_max,
             salary_currency='USD',
-            salary_period=str(job.salaryPeriod) if job.salaryPeriod else '',
+            salary_period=str(job.salaryPeriod)[:20] if job.salaryPeriod else '',
             employment_type=_clean_job_employment_type(job.employmentType, job.isHybrid),
             experience_level=exp_lvl,
             experience_min_years=exp_min,
             experience_max_years=exp_max,
             experience_raw=exp_raw,
-            source_portal=job.source,
+            source_portal=(job.source or 'multi')[:50],
             date_posted=p_date,
             execution=execution,
             review_status='ALREADY_EXISTS' if is_duplicate else 'PENDING_REVIEW',
@@ -390,7 +437,9 @@ def execute_scraping_run(execution_id: UUID) -> None:
 
     config = execution.config or {}
     roles_config = config.get('roles', [])
-    sources = config.get('sources', ['linkedin', 'indeed', 'glassdoor', 'dice'])
+    sources = config.get('sources', ['ats_direct', 'linkedin', 'indeed', 'glassdoor', 'dice'])
+    raw_freshness = os.getenv('SCRAPER_FRESHNESS_DAYS', '3').strip()
+    freshness_days = max(1, int(raw_freshness) if raw_freshness.isdigit() else 3)
 
     if not roles_config:
         execution.status = 'failed'
@@ -449,7 +498,7 @@ def execute_scraping_run(execution_id: UUID) -> None:
 
     logger.info(
         f"[JobScraper] Starting execution {execution_id} with {len(roles_config)} role(s) "
-        f"and {len(companies)} company target(s) across {sources}"
+        f"and {len(companies)} company target(s) across {sources} (freshness={freshness_days}d)"
     )
 
     stats_lock = threading.Lock()
@@ -463,9 +512,76 @@ def execute_scraping_run(execution_id: UUID) -> None:
     }
     errors = []
     last_db_save = [time.time()]
+    quota_exhausted = threading.Event()
+    apify_cache: Dict[tuple, List[Dict]] = {}
+    apify_inflight: Dict[tuple, threading.Event] = {}
+
+    def _record_role_outcome(role_stat: Dict[str, Any], outcome: str) -> None:
+        totals['found'] += 1
+        role_stat['found'] += 1
+        if outcome == 'inserted':
+            totals['inserted'] += 1
+            role_stat['inserted'] += 1
+        elif outcome == 'updated':
+            totals['updated'] += 1
+            role_stat['updated'] += 1
+        elif outcome == 'duplicate':
+            totals['duplicates'] += 1
+            role_stat['duplicates'] += 1
+
+    # Free Direct Public ATS Pass (Greenhouse / Lever / Ashby) - $0 cost
+    if 'ats_direct' in sources and roles_breakdown:
+        try:
+            max_role_limit = max((rb['target'] for rb in roles_breakdown.values()), default=20)
+            ats_results = fetch_direct_ats_jobs(
+                list(roles_breakdown.keys()),
+                freshness_days=freshness_days,
+                limit_per_role=max_role_limit,
+            )
+            ats_total_items = sum(len(v) for v in ats_results.values())
+            for r_name, njobs in ats_results.items():
+                role_stat = roles_breakdown.get(r_name)
+                if not role_stat:
+                    continue
+                for njob in njobs:
+                    if role_stat['inserted'] >= role_stat['target']:
+                        break
+                    outcome = upsert_scraped_job(njob, target_role=r_name, execution=execution)
+                    with stats_lock:
+                        _record_role_outcome(role_stat, outcome)
+            if ats_total_items > 0:
+                try:
+                    ScraperCostRecord.objects.create(
+                        execution_id=execution_id,
+                        initiated_by_id=execution.triggered_by_id,
+                        role_name=','.join(list(roles_breakdown.keys())[:3])[:150] or 'ats_direct',
+                        source_portal='ats_direct',
+                        api_calls=1,
+                        cost_usd=0.0,
+                        cost_type='ACTUAL',
+                        provider='ATS-Direct',
+                        run_id='ats_direct_public',
+                        items_count=ats_total_items,
+                    )
+                except Exception:
+                    pass
+                ScraperExecution.objects.filter(id=execution_id).update(
+                    total_jobs_found=totals['found'],
+                    total_inserted=totals['inserted'],
+                    total_updated=totals['updated'],
+                    total_duplicates=totals['duplicates'],
+                    updated_at=timezone.now(),
+                )
+        except Exception as ats_err:
+            logger.warning(f"[JobScraper] ATS Direct pass warning: {ats_err}")
+
+    apify_sources = [s for s in sources if s != 'ats_direct']
 
     def _process_target(q_target: Dict[str, Any]) -> None:
         """Worker function for processing a single role/company query target."""
+        if quota_exhausted.is_set():
+            return
+
         role_name = q_target['role']
         search_query = q_target['query']
         role_limit = q_target['limit']
@@ -494,8 +610,8 @@ def execute_scraping_run(execution_id: UUID) -> None:
             per_source_limit = max(5, remaining_needed)
 
             # Group multi-board supported portals into a combined call to avoid separate Apify runs
-            supported_in_sources = [s for s in sources if s in SUPPORTED_SITES]
-            other_sources = [s for s in sources if s not in SUPPORTED_SITES]
+            supported_in_sources = [s for s in apify_sources if s in SUPPORTED_SITES]
+            other_sources = [s for s in apify_sources if s not in SUPPORTED_SITES]
 
             source_passes = []
             if supported_in_sources:
@@ -511,7 +627,11 @@ def execute_scraping_run(execution_id: UUID) -> None:
                     'sites': [s],
                 })
 
+            norm_search_key = (build_actor_search_term(search_query) or search_query).lower().strip()
+
             for spass in source_passes:
+                if quota_exhausted.is_set():
+                    break
                 with stats_lock:
                     if role_stat['inserted'] >= role_limit:
                         logger.info(f"[JobScraper] Reached target {role_limit} new unique jobs for '{role_name}'.")
@@ -520,51 +640,102 @@ def execute_scraping_run(execution_id: UUID) -> None:
                 lead_src = spass['lead_source']
                 display_src = spass['display_source']
                 sites_list = spass['sites']
+                cache_key = (display_src, norm_search_key)
 
                 try:
-                    actor_payload = build_actor_input(lead_src, search_query, limit=per_source_limit, sites=sites_list)
-                    if not actor_payload:
-                        logger.warning(f"[JobScraper] No actor configuration for source: {display_src}")
-                        continue
+                    # Check in-execution query cache so sibling role variants don't trigger duplicate Apify billing
+                    wait_ev = None
+                    is_fetcher = False
+                    cached_items = None
+                    with stats_lock:
+                        if cache_key in apify_cache:
+                            cached_items = apify_cache[cache_key]
+                        elif cache_key in apify_inflight:
+                            wait_ev = apify_inflight[cache_key]
+                        else:
+                            wait_ev = threading.Event()
+                            apify_inflight[cache_key] = wait_ev
+                            is_fetcher = True
 
-                    if not token:
-                        err_msg = "APIFY_API_TOKEN is not configured in the server environment."
-                        logger.error(f"[JobScraper] {err_msg}")
+                    if cached_items is not None:
+                        raw_items = cached_items
+                        cost_usd = 0.0
+                        logger.info(f"[JobScraper] Cache hit for ({display_src}, '{norm_search_key}') -> {len(raw_items)} items for '{role_name}'")
+                    elif not is_fetcher and wait_ev is not None:
+                        wait_ev.wait(timeout=180)
+                        if quota_exhausted.is_set():
+                            break
                         with stats_lock:
-                            errors.append(f"{display_src}: {err_msg}")
-                        continue
+                            raw_items = apify_cache.get(cache_key, [])
+                        cost_usd = 0.0
+                    else:
+                        try:
+                            actor_payload = build_actor_input(
+                                lead_src,
+                                search_query,
+                                limit=max(per_source_limit, 25) if not q_target.get('company') else per_source_limit,
+                                freshness_days=freshness_days,
+                                sites=sites_list,
+                            )
+                            if not actor_payload:
+                                logger.warning(f"[JobScraper] No actor configuration for source: {display_src}")
+                                with stats_lock:
+                                    apify_cache[cache_key] = []
+                                continue
 
-                    if not token.startswith('apify_api_'):
-                        err_msg = f"Invalid APIFY_API_TOKEN configured (starts with '{token[:10]}', expected 'apify_api_...')."
-                        logger.error(f"[JobScraper] {err_msg}")
-                        with stats_lock:
-                            errors.append(f"{display_src}: {err_msg}")
-                        continue
+                            if not token:
+                                err_msg = "APIFY_API_TOKEN is not configured in the server environment."
+                                logger.error(f"[JobScraper] {err_msg}")
+                                with stats_lock:
+                                    errors.append(f"{display_src}: {err_msg}")
+                                    apify_cache[cache_key] = []
+                                quota_exhausted.set()
+                                break
 
-                    actor_id = actor_payload['actorId']
-                    inp = actor_payload['input']
+                            if not token.startswith('apify_api_'):
+                                err_msg = f"Invalid APIFY_API_TOKEN configured (starts with '{token[:10]}', expected 'apify_api_...')."
+                                logger.error(f"[JobScraper] {err_msg}")
+                                with stats_lock:
+                                    errors.append(f"{display_src}: {err_msg}")
+                                    apify_cache[cache_key] = []
+                                quota_exhausted.set()
+                                break
 
-                    run = apify.run_actor_detailed(actor_id, inp)
-                    raw_items = run.items or []
+                            actor_id = actor_payload['actorId']
+                            inp = actor_payload['input']
 
-                    # Record audited cost and API usage
-                    cost_usd = float(run.costUsd) if run.costUsd is not None else 0.0050
-                    try:
-                        cost_type = 'ACTUAL' if run.costUsd is not None else 'ESTIMATED'
-                        ScraperCostRecord.objects.create(
-                            execution_id=execution_id,
-                            initiated_by_id=execution.triggered_by_id,
-                            role_name=role_name,
-                            source_portal=display_src[:50],
-                            api_calls=1,
-                            cost_usd=cost_usd,
-                            cost_type=cost_type,
-                            provider='Apify',
-                            run_id=run.runId or '',
-                            items_count=len(raw_items),
-                        )
-                    except Exception as cost_err:
-                        logger.warning(f"[JobScraper] Failed to save ScraperCostRecord: {cost_err}")
+                            run = apify.run_actor_detailed(actor_id, inp)
+                            raw_items = run.items or []
+                            with stats_lock:
+                                apify_cache[cache_key] = raw_items
+
+                            # Record audited cost and API usage
+                            cost_usd = float(run.costUsd) if run.costUsd is not None else 0.0050
+                            try:
+                                cost_type = 'ACTUAL' if run.costUsd is not None else 'ESTIMATED'
+                                ScraperCostRecord.objects.create(
+                                    execution_id=execution_id,
+                                    initiated_by_id=execution.triggered_by_id,
+                                    role_name=role_name,
+                                    source_portal=display_src[:50],
+                                    api_calls=1,
+                                    cost_usd=cost_usd,
+                                    cost_type=cost_type,
+                                    provider='Apify',
+                                    run_id=run.runId or '',
+                                    items_count=len(raw_items),
+                                )
+                            except Exception as cost_err:
+                                logger.warning(f"[JobScraper] Failed to save ScraperCostRecord: {cost_err}")
+
+                            with stats_lock:
+                                totals['cost'] += cost_usd
+                                totals['calls'] += 1
+                        finally:
+                            with stats_lock:
+                                ev = apify_inflight.pop(cache_key, None)
+                                if ev:
+                                    ev.set()
 
                     logger.info(f"[JobScraper] Source '{display_src}' for '{role_name}' returned {len(raw_items)} items.")
 
@@ -574,31 +745,18 @@ def execute_scraping_run(execution_id: UUID) -> None:
                             continue
 
                         if not check_title_matches_any_role(parsed.title, role_name):
-                            logger.info(f"[JobScraper] Skipping title '{parsed.title}' not matching role '{role_name}'")
                             continue
 
                         outcome = upsert_scraped_job(parsed, target_role=role_name, execution=execution)
 
                         with stats_lock:
-                            totals['found'] += 1
-                            role_stat['found'] += 1
-                            if outcome == 'inserted':
-                                totals['inserted'] += 1
-                                role_stat['inserted'] += 1
-                            elif outcome == 'updated':
-                                totals['updated'] += 1
-                                role_stat['updated'] += 1
-                            elif outcome == 'duplicate':
-                                totals['duplicates'] += 1
-                                role_stat['duplicates'] += 1
+                            _record_role_outcome(role_stat, outcome)
 
                             if role_stat['inserted'] >= role_limit:
                                 logger.info(f"[JobScraper] Reached target {role_limit} new unique jobs for '{role_name}' during {display_src} ingestion.")
                                 break
 
                     with stats_lock:
-                        totals['cost'] += cost_usd
-                        totals['calls'] += 1
                         now_ts = time.time()
                         # Throttle live progress updates to database to once every 3 seconds
                         if now_ts - last_db_save[0] > 3.0:
@@ -614,7 +772,22 @@ def execute_scraping_run(execution_id: UUID) -> None:
                             )
 
                 except Exception as src_err:
-                    err_msg = f"Error scraping {display_src} for {role_name}: {str(src_err)}"
+                    err_str = str(src_err)
+                    err_low = err_str.lower()
+                    is_quota_err = any(
+                        m in err_low
+                        for m in ('monthly usage limit', 'usage limit exceeded', 'hard limit', 'insufficient balance', 'payment required')
+                    )
+                    if is_quota_err:
+                        err_msg = f"Apify monthly quota exhausted: {err_str}"
+                        logger.error(f"[JobScraper] {err_msg}")
+                        if not quota_exhausted.is_set():
+                            with stats_lock:
+                                errors.append(err_msg)
+                        quota_exhausted.set()
+                        break
+
+                    err_msg = f"Error scraping {display_src} for {role_name}: {err_str}"
                     logger.error(f"[JobScraper] {err_msg}")
                     with stats_lock:
                         role_stat['failed'] += 1
@@ -702,6 +875,18 @@ def execute_scraping_run(execution_id: UUID) -> None:
         execution.api_calls_count = totals['calls']
         execution.completed_at = timezone.now()
         execution.save()
+
+        # Post-run Apify settlement reconciliation: fetch settled usageTotalUsd after Visa matching delay
+        try:
+            if token and totals['calls'] > 0:
+                from .apify_reconciler import reconcile_apify_costs
+                rec_res = reconcile_apify_costs(token=token, execution_id=execution_id)
+                if rec_res.get('updated_records'):
+                    execution.refresh_from_db(fields=['total_cost_usd'])
+                    totals['cost'] = float(execution.total_cost_usd or totals['cost'])
+        except Exception as rec_err:
+            logger.warning(f"[JobScraper] Post-run cost reconciliation warning: {rec_err}")
+
         logger.info(
             f"[JobScraper] Execution {execution_id} completed: "
             f"found={totals['found']}, inserted={totals['inserted']}, duplicates={totals['duplicates']}, "

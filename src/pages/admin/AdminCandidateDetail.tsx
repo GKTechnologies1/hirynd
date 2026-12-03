@@ -177,6 +177,9 @@ const AdminCandidateDetail = ({ candidateId, onLoaded }: AdminCandidateDetailPro
   const [editRoleDescription, setEditRoleDescription] = useState("");
   const [savingEditedRole, setSavingEditedRole] = useState(false);
 
+  const [desiredExpInput, setDesiredExpInput] = useState<string>("");
+  const [savingDesiredExp, setSavingDesiredExp] = useState(false);
+
 
   const [payAmount, setPayAmount] = useState("");
   const [payType, setPayType] = useState("");
@@ -225,6 +228,9 @@ const AdminCandidateDetail = ({ candidateId, onLoaded }: AdminCandidateDetailPro
     try {
       const { data: cand } = await candidatesApi.detail(candidateId, backgroundConfig);
       setCandidate(cand);
+      if (!isPolling && cand) {
+        setDesiredExpInput(cand.desired_years_of_experience !== null && cand.desired_years_of_experience !== undefined ? String(cand.desired_years_of_experience) : "");
+      }
       if (cand) {
         if (onLoaded) {
           const name = cand.full_name || cand.profile?.full_name || cand.email || "Candidate";
@@ -399,6 +405,31 @@ const AdminCandidateDetail = ({ candidateId, onLoaded }: AdminCandidateDetailPro
       fetchAll();
     } catch (err: any) {
       toast({ title: "Error", description: err.response?.data?.error || err.message, variant: "destructive" });
+    }
+  };
+
+  const handleToggleRoleActive = async (role: any) => {
+    try {
+      const nextVal = !role.candidate_confirmed;
+      await candidatesApi.updateRole(candidateId, role.id, { candidate_confirmed: nextVal });
+      toast({ title: nextVal ? "Role activated for discovery & scraping" : "Role paused from discovery & scraping" });
+      fetchAll(false);
+    } catch (err: any) {
+      toast({ title: "Error", description: err.response?.data?.error || err.message, variant: "destructive" });
+    }
+  };
+
+  const handleSaveDesiredExperience = async () => {
+    setSavingDesiredExp(true);
+    try {
+      const val = desiredExpInput.trim() === "" ? null : Number(desiredExpInput.trim());
+      await candidatesApi.update(candidateId, { desired_years_of_experience: val });
+      toast({ title: "Candidate desired experience updated" });
+      fetchAll(false);
+    } catch (err: any) {
+      toast({ title: "Error", description: err.response?.data?.error || err.message, variant: "destructive" });
+    } finally {
+      setSavingDesiredExp(false);
     }
   };
 
@@ -1311,6 +1342,31 @@ const AdminCandidateDetail = ({ candidateId, onLoaded }: AdminCandidateDetailPro
 
         {/* Roles Tab */}
         <TabsContent value="roles" className="space-y-4">
+          {!isPlaced && (
+            <Card className="bg-slate-50/70">
+              <CardContent className="pt-4 pb-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div>
+                  <p className="text-sm font-semibold text-slate-900">Desired Years of Experience (Seniority Matching)</p>
+                  <p className="text-xs text-muted-foreground">Used by Job Discovery to automatically exclude over-senior jobs above this candidate&apos;s level.</p>
+                </div>
+                <div className="flex items-center gap-2">
+                  <Input
+                    type="number"
+                    min={0}
+                    max={40}
+                    value={desiredExpInput}
+                    onChange={(e) => setDesiredExpInput(e.target.value)}
+                    placeholder="e.g. 3"
+                    className="w-24 h-8 text-xs bg-white"
+                  />
+                  <span className="text-xs text-muted-foreground">yrs</span>
+                  <Button size="sm" className="h-8 text-xs" onClick={handleSaveDesiredExperience} disabled={savingDesiredExp}>
+                    {savingDesiredExp ? "Saving..." : "Save Exp"}
+                  </Button>
+                </div>
+              </CardContent>
+            </Card>
+          )}
           <Card>
             <CardHeader>
               <div className="flex items-center justify-between">
@@ -1356,9 +1412,18 @@ const AdminCandidateDetail = ({ candidateId, onLoaded }: AdminCandidateDetailPro
                     header: "Actions",
                     className: "pr-6 text-right",
                     render: (r: any) => {
-                      if (rolesStatus !== "draft") return <span className="text-xs text-muted-foreground">—</span>;
+                      if (isPlaced) return <span className="text-xs text-muted-foreground">—</span>;
                       return (
-                        <div className="flex items-center justify-end gap-2">
+                        <div className="flex items-center justify-end gap-1.5">
+                          <Button
+                            variant="outline"
+                            size="sm"
+                            className="h-7 px-2 text-[11px]"
+                            onClick={() => handleToggleRoleActive(r)}
+                            title={r.candidate_confirmed ? "Pause role from active discovery" : "Activate role for discovery & scraping"}
+                          >
+                            {r.candidate_confirmed ? "Pause" : "Activate"}
+                          </Button>
                           <Button
                             variant="ghost"
                             size="sm"
@@ -1464,21 +1529,30 @@ const AdminCandidateDetail = ({ candidateId, onLoaded }: AdminCandidateDetailPro
               </CardContent>
             </Card>
           )}
-          {!isPlaced && rolesStatus === "draft" && (
+          {!isPlaced && (
             <Card>
-              <CardHeader><CardTitle className="flex items-center gap-2"><Plus className="h-5 w-5" /> Add Role Suggestion</CardTitle></CardHeader>
+              <CardHeader>
+                <CardTitle className="flex items-center gap-2"><Plus className="h-5 w-5" /> Add Target Role</CardTitle>
+                {rolesStatus !== "draft" && (
+                  <p className="text-xs text-muted-foreground">
+                    New roles added here are automatically confirmed and immediately active in Job Discovery &amp; Job Scraper without resetting existing confirmations.
+                  </p>
+                )}
+              </CardHeader>
               <CardContent className="space-y-4">
                 <div><Label>Role Title *</Label><Input value={newRoleTitle} onChange={e => setNewRoleTitle(e.target.value)} placeholder="e.g. Data Analyst" /></div>
                 <div><Label>Description / Rationale</Label><Textarea value={newRoleDescription} onChange={e => setNewRoleDescription(e.target.value)} /></div>
                 <div className="flex gap-3">
                   <Button onClick={handleAddRole} disabled={addingRole || !newRoleTitle.trim()}>{addingRole ? "Adding..." : "Add Role"}</Button>
-                  <Button
-                    variant="hero"
-                    className={`font-bold transition-all ${roles.length > 0 ? 'bg-blue-600 hover:bg-blue-700 text-white shadow-lg shadow-blue-500/20' : 'bg-neutral-300 text-neutral-500 hover:bg-neutral-300 shadow-none pointer-events-none'}`}
-                    onClick={handleSuggestRoles}
-                  >
-                    Publish Suggested Roles
-                  </Button>
+                  {rolesStatus === "draft" && (
+                    <Button
+                      variant="hero"
+                      className={`font-bold transition-all ${roles.length > 0 ? 'bg-blue-600 hover:bg-blue-700 text-white shadow-lg shadow-blue-500/20' : 'bg-neutral-300 text-neutral-500 hover:bg-neutral-300 shadow-none pointer-events-none'}`}
+                      onClick={handleSuggestRoles}
+                    >
+                      Publish Suggested Roles
+                    </Button>
+                  )}
                 </div>
               </CardContent>
             </Card>

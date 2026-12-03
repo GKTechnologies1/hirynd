@@ -14,6 +14,7 @@ from .services.recruiter_scoper import (
     get_recruiter_assigned_scope,
     build_recruiter_jobs_queryset,
     attach_matching_candidate_context,
+    is_job_in_recruiter_scope,
 )
 from .services.experience_detector import filter_jobs_by_experience
 
@@ -45,8 +46,8 @@ def list_recruiter_jobs(request):
 
     scope = get_recruiter_assigned_scope(request.user, target_candidate_id=candidate_id)
 
-    # Recruiter has no active assignments or no confirmed candidate roles
-    if not scope['has_candidates'] or not scope['roles']:
+    # Recruiter has no active assignments or no confirmed candidate roles (and no explicit assignments)
+    if (not scope['has_candidates'] or not scope['roles']) and not scope.get('assigned_job_ids'):
         return Response({
             'count': 0,
             'num_pages': 1,
@@ -56,6 +57,9 @@ def list_recruiter_jobs(request):
             'assigned_candidates': scope['candidates'],
             'message': 'No active candidates with confirmed roles are currently assigned to you.'
         })
+
+    experience_match = request.GET.get('experience_match', 'strict').strip().lower()
+    respect_experience = (experience_match != 'all')
 
     raw_status = request.GET.get('status')
     disc_filter = request.GET.get('discovery_status', '').strip().upper()
@@ -80,6 +84,7 @@ def list_recruiter_jobs(request):
         role_filter=role_filter,
         disc_filter=disc_filter,
         app_status=app_status,
+        respect_experience=respect_experience,
     )
 
     # Search keyword filter (title, company, normalized company, role, description, location, restrictions)
@@ -192,6 +197,12 @@ def list_recruiter_jobs(request):
     if exp_filter:
         qs = filter_jobs_by_experience(qs, exp_filter)
 
+    # Direct Company Site & Easy Apply filters
+    if request.GET.get('direct_only', '').lower() == 'true':
+        qs = qs.filter(Q(is_direct_apply=True) | (Q(direct_apply_url__isnull=False) & ~Q(direct_apply_url='')))
+    if request.GET.get('exclude_easy_apply', '').lower() == 'true':
+        qs = qs.filter(is_easy_apply=False)
+
     # Clearance and eligibility restrictions filter
     restriction = request.GET.get('restriction', '').strip()
     if restriction and restriction != 'all':
@@ -241,7 +252,11 @@ def list_recruiter_jobs(request):
     serialized_jobs = serializer.data
 
     # Dynamically attach candidate context
-    enriched_jobs = attach_matching_candidate_context(serialized_jobs, scope)
+    enriched_jobs = attach_matching_candidate_context(
+        serialized_jobs,
+        scope,
+        respect_experience=respect_experience,
+    )
 
     # Expand into individual records per matched candidate
     expanded_records = []
@@ -340,33 +355,17 @@ def get_recruiter_job_detail(request, job_id):
 
     scope = get_recruiter_assigned_scope(request.user)
 
-    # Enforce recruiter scope boundary (Admins bypass isolation)
-    if request.user.role != 'admin':
-        target_role = (job.target_role or '').lower()
-        title = (job.title or '').lower()
-        matched = False
-        for cand in scope['candidates']:
-            for r in cand.get('roles', []):
-                sub_parts = [p.strip().lower() for p in r.split(',') if p.strip()]
-                for p in sub_parts:
-                    if p in target_role or p in title:
-                        matched = True
-                        break
-                if matched:
-                    break
-            if matched:
-                break
-
-        if not matched:
-            return Response({
-                'error': 'This job is outside your assigned candidate scope.'
-            }, status=status.HTTP_403_FORBIDDEN)
+    # Enforce recruiter scope boundary (Admins bypass isolation; explicit assignments always allowed)
+    if not is_job_in_recruiter_scope(request.user, job, scope=scope):
+        return Response({
+            'error': 'This job is outside your assigned candidate scope.'
+        }, status=status.HTTP_403_FORBIDDEN)
 
     serializer = DiscoveredJobDetailSerializer(job)
     job_dict = serializer.data
 
-    # Attach candidate matching context
-    attach_matching_candidate_context([job_dict], scope)
+    # Attach candidate matching context (relax experience check on detail view if needed for assigned jobs)
+    attach_matching_candidate_context([job_dict], scope, respect_experience=False)
 
     return Response(job_dict)
 
@@ -379,8 +378,9 @@ def recruiter_job_discovery_statistics(request):
     Computes summary metrics specific to the logged-in recruiter's candidate scope.
     """
     scope = get_recruiter_assigned_scope(request.user)
+    respect_experience = (request.GET.get('experience_match', 'strict').strip().lower() != 'all')
 
-    if not scope['has_candidates'] or not scope['roles']:
+    if (not scope['has_candidates'] or not scope['roles']) and not scope.get('assigned_job_ids'):
         return Response({
             'total_matching_jobs': 0,
             'matching_today': 0,
@@ -391,7 +391,7 @@ def recruiter_job_discovery_statistics(request):
             'by_grade': [],
         })
 
-    qs = build_recruiter_jobs_queryset(request.user)
+    qs = build_recruiter_jobs_queryset(request.user, respect_experience=respect_experience)
 
     now = timezone.now()
     today_start = now.replace(hour=0, minute=0, second=0, microsecond=0)
@@ -404,7 +404,7 @@ def recruiter_job_discovery_statistics(request):
     # Per-candidate job count breakdown
     by_candidate = []
     for cand in scope['candidates']:
-        cand_qs = build_recruiter_jobs_queryset(request.user, candidate_id=cand['id'])
+        cand_qs = build_recruiter_jobs_queryset(request.user, candidate_id=cand['id'], respect_experience=respect_experience)
         by_candidate.append({
             'id': cand['id'],
             'name': cand['name'],
@@ -445,8 +445,9 @@ def get_recruiter_job_discovery_filters(request):
     GET /api/recruiter/job-discovery/filters/
     Returns filter choices populated directly from recruiter's actual candidate data.
     """
+    respect_experience = (request.GET.get('experience_match', 'strict').strip().lower() != 'all')
     scope = get_recruiter_assigned_scope(request.user)
-    qs = build_recruiter_jobs_queryset(request.user)
+    qs = build_recruiter_jobs_queryset(request.user, respect_experience=respect_experience)
 
     sources = sorted(list(set(qs.values_list('source_portal', flat=True).distinct().exclude(source_portal=''))))
     locations = sorted(list(set(loc for loc in qs.values_list('state', flat=True).distinct() if loc)))
@@ -507,13 +508,14 @@ def mark_job_as_applied(request, job_id):
 
     # Check for existing matching application for this candidate
     existing = None
-    if job.job_url:
+    url_candidates = [u.strip() for u in (job.direct_apply_url, job.job_url, job.portal_url) if u and u.strip()]
+    if url_candidates:
         existing = JobLinkEntry.objects.filter(
             candidate=candidate,
-            job_url=job.job_url
+            job_url__in=url_candidates
         ).first()
 
-    if not existing:
+    if not existing and job.company_name and job.target_role:
         existing = JobLinkEntry.objects.filter(
             candidate=candidate,
             company_name__iexact=job.company_name,
@@ -589,7 +591,7 @@ def mark_job_as_applied(request, job_id):
         candidate=candidate,
         company_name=job.company_name,
         role_title=job.title,
-        job_url=job.job_url or '',
+        job_url=job.direct_apply_url or job.job_url or '',
         job_description=job.job_description or '',
         application_status='applied',
         employment_type=emp_val,

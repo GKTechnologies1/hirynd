@@ -45,6 +45,7 @@ interface CompanyVisaItem {
 const DEFAULT_JOBS_PER_ROLE = Number(import.meta.env.VITE_SCRAPER_JOBS_PER_ROLE || 20);
 
 const AVAILABLE_SOURCES = [
+  { id: "ats_direct", label: "Direct Company Portals (Free ATS)", isPrimary: true },
   { id: "linkedin", label: "LinkedIn", isPrimary: true },
   { id: "indeed", label: "Indeed", isPrimary: true },
   { id: "glassdoor", label: "Glassdoor", isPrimary: true },
@@ -94,7 +95,8 @@ export const AdminJobScraperPage = () => {
   const [viewCompanyModal, setViewCompanyModal] = useState<any>(null);
 
   // Sources & executions state
-  const [selectedSources, setSelectedSources] = useState<string[]>(["linkedin", "indeed", "glassdoor", "dice"]);
+  const [selectedSources, setSelectedSources] = useState<string[]>(["ats_direct", "linkedin", "indeed", "glassdoor", "dice"]);
+  const [quotaStatus, setQuotaStatus] = useState<any>(null);
   const [triggering, setTriggering] = useState(false);
   const [activeExecution, setActiveExecution] = useState<any>(null);
   const [executions, setExecutions] = useState<any[]>([]);
@@ -154,6 +156,7 @@ export const AdminJobScraperPage = () => {
     fetchDbRoles();
     fetchCompanies("");
     fetchExecutions();
+    jobScraperApi.quota().then((res) => setQuotaStatus(res.data)).catch(() => {});
   }, [fetchDbRoles, fetchCompanies, fetchExecutions]);
 
   // Polling for active execution
@@ -334,10 +337,15 @@ export const AdminJobScraperPage = () => {
           </p>
         </div>
         <div className="flex items-center gap-2">
+          {quotaStatus?.configured && !quotaStatus.exceeded && quotaStatus.remaining_usd !== null && (
+            <Badge variant="outline" className="bg-emerald-50 text-emerald-700 border-emerald-200 text-xs py-1 px-2.5">
+              Apify Quota: ${Number(quotaStatus.remaining_usd).toFixed(2)} left
+            </Badge>
+          )}
           <Button
             variant="outline"
             size="sm"
-            onClick={() => { fetchDbRoles(); fetchExecutions(); }}
+            onClick={() => { fetchDbRoles(); fetchExecutions(); jobScraperApi.quota().then((res) => setQuotaStatus(res.data)).catch(() => {}); }}
             className="h-9 text-xs"
           >
             <RefreshCw className="h-3.5 w-3.5 mr-1.5" />
@@ -345,6 +353,25 @@ export const AdminJobScraperPage = () => {
           </Button>
         </div>
       </div>
+
+      {/* Apify Quota Exhausted Alert */}
+      {quotaStatus?.exceeded && (
+        <Card className="border-rose-300 bg-rose-50 shadow-xs">
+          <CardContent className="pt-4 pb-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="flex items-start gap-3">
+              <AlertTriangle className="h-5 w-5 text-rose-600 shrink-0 mt-0.5" />
+              <div>
+                <h4 className="font-semibold text-rose-900 text-sm">
+                  Apify Monthly Usage Limit Reached (${Number(quotaStatus.monthly_used_usd || 0).toFixed(2)} / ${Number(quotaStatus.monthly_limit_usd || 0).toFixed(2)})
+                </h4>
+                <p className="text-xs text-rose-700 mt-0.5">
+                  External portal actors (LinkedIn/Indeed/Glassdoor/Dice) are paused by Apify until your limit is increased or the billing cycle resets. Direct Company Portals (Free ATS) still operate at $0 cost.
+                </p>
+              </div>
+            </div>
+          </CardContent>
+        </Card>
+      )}
 
       {/* Active Execution Banner */}
       {activeExecution && (activeExecution.status === "running" || activeExecution.status === "pending") && (

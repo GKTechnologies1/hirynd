@@ -141,17 +141,28 @@ class CompanyVisaHistorySerializer(serializers.ModelSerializer):
 
 class ScraperCostRecordSerializer(serializers.ModelSerializer):
     initiated_by_email = serializers.SerializerMethodField()
+    apify_console_url = serializers.SerializerMethodField()
+    execution_trigger_type = serializers.SerializerMethodField()
 
     class Meta:
         model = ScraperCostRecord
         fields = [
-            'id', 'execution', 'initiated_by', 'initiated_by_email', 'role_name',
-            'source_portal', 'api_calls', 'cost_usd', 'cost_type', 'provider',
-            'run_id', 'items_count', 'created_at'
+            'id', 'execution', 'execution_trigger_type', 'initiated_by', 'initiated_by_email',
+            'role_name', 'source_portal', 'api_calls', 'cost_usd', 'cost_type', 'provider',
+            'run_id', 'apify_console_url', 'items_count', 'created_at'
         ]
 
     def get_initiated_by_email(self, obj):
         return obj.initiated_by.email if obj.initiated_by else 'System / Anonymous'
+
+    def get_apify_console_url(self, obj):
+        rid = (obj.run_id or '').strip()
+        if rid and rid != 'ats_direct_public' and (obj.provider or '').lower() == 'apify':
+            return f'https://console.apify.com/view/runs/{rid}'
+        return None
+
+    def get_execution_trigger_type(self, obj):
+        return obj.execution.trigger_type if obj.execution else None
 
 
 class RecruiterJobAssignmentSerializer(serializers.ModelSerializer):
@@ -216,11 +227,12 @@ class DiscoveredJobListSerializer(serializers.ModelSerializer):
         model = DiscoveredJob
         fields = [
             'id', 'job_id', 'title', 'company_name', 'company_name_norm', 'target_role',
-            'job_url', 'job_description', 'location_raw', 'city', 'state', 'state_code', 'country',
+            'job_url', 'portal_url', 'direct_apply_url', 'is_easy_apply', 'is_direct_apply',
+            'job_description', 'location_raw', 'city', 'state', 'state_code', 'country',
             'is_remote', 'is_hybrid', 'salary_min', 'salary_max', 'salary_currency',
             'salary_period', 'salary_raw', 'employment_type', 'experience_level',
             'experience_min_years', 'experience_max_years', 'experience_raw',
-            'source_portal', 'date_posted', 'job_url', 'review_status',
+            'source_portal', 'date_posted', 'review_status',
             'is_duplicate', 'canonical_job_id', 'reviewed_by_email',
             'reviewed_at', 'created_at',
             # Visa Intelligence fields
@@ -252,7 +264,8 @@ class DiscoveredJobDetailSerializer(serializers.ModelSerializer):
         model = DiscoveredJob
         fields = [
             'id', 'job_id', 'content_hash', 'title', 'company_name', 'company_name_norm',
-            'target_role', 'job_url', 'job_description', 'location_raw', 'city',
+            'target_role', 'job_url', 'portal_url', 'direct_apply_url',
+            'is_easy_apply', 'is_direct_apply', 'job_description', 'location_raw', 'city',
             'state', 'state_code', 'country', 'is_remote', 'is_hybrid',
             'salary_min', 'salary_max', 'salary_currency', 'salary_period', 'salary_raw',
             'employment_type', 'experience_level', 'experience_min_years', 'experience_max_years', 'experience_raw',

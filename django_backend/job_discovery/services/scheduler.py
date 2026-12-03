@@ -27,6 +27,12 @@ def run_scheduled_job_discovery(force: bool = False, jobs_per_role: int = None, 
         raw_mr = os.getenv('SCRAPER_MAX_ROLES', os.getenv('SCRAPE_MAX_ROLES', '')).strip()
         max_roles = int(raw_mr) if (raw_mr.isdigit() and int(raw_mr) > 0) else None
 
+    # Check feature toggle (allows stopping scheduler via env var or config)
+    if not force and os.getenv('SCRAPER_SCHEDULER_ENABLED', 'true').lower() in ('false', '0', 'no', 'off', 'disabled'):
+        logger.warning("[Scheduler] Scheduled scraping is disabled via SCRAPER_SCHEDULER_ENABLED=false.")
+        latest = ScraperExecution.objects.order_by('-created_at').first()
+        return latest
+
     # 1. Recover stale or dead running executions with full count and cost reconciliation
     active_candidates = list(ScraperExecution.objects.filter(status__in=['running', 'pending']))
     from django.db.models import Sum
@@ -92,7 +98,7 @@ def run_scheduled_job_discovery(force: bool = False, jobs_per_role: int = None, 
             {'role': 'Product Manager', 'limit': jobs_per_role},
         ]
 
-    sources = os.getenv('SCRAPE_SOURCES', 'linkedin,indeed,glassdoor,dice').split(',')
+    sources = os.getenv('SCRAPE_SOURCES', 'ats_direct,linkedin,indeed,glassdoor,dice').split(',')
     sources = [s.strip() for s in sources if s.strip()]
 
     # 5. Create new ScraperExecution record

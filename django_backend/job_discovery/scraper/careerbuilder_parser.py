@@ -4,7 +4,10 @@ from ..core.jscompat import js_or, js_string, js_trim, jsre, truthy
 from ..matcher.normalize_company import normalize_company
 from .job_parser import NormalizedJob, get
 from .location_parser import state_code_from_text, state_name_from_code
-from .parser_utils import make_content_hash, normalize_employment_type, normalize_salary_period, parse_date, parse_money
+from .parser_utils import (
+    make_content_hash, normalize_employment_type, normalize_salary_period,
+    parse_date, parse_money, resolve_application_urls,
+)
 
 
 def parse_careerbuilder_row(raw, source: str = 'careerbuilder') -> NormalizedJob | None:
@@ -24,7 +27,11 @@ def parse_careerbuilder_row(raw, source: str = 'careerbuilder') -> NormalizedJob
     if not title or not company:
         return None
 
-    job_url = js_or(get(raw, 'url'), get(raw, 'applyUrl'), None)
+    urls = resolve_application_urls(
+        board_url=get(raw, 'url'),
+        direct_url=get(raw, 'applyUrl'),
+    )
+    job_url = urls['job_url']
     native_id = js_or(get(raw, 'jobId'), job_url, f'{title}-{company}')
     job_id = f'{source}_{js_string(native_id)}'
 
@@ -52,10 +59,14 @@ def parse_careerbuilder_row(raw, source: str = 'careerbuilder') -> NormalizedJob
     return NormalizedJob(
         jobId=job_id,
         contentHash=make_content_hash(title, company, city, state_code),
-        title=title[:500],
-        companyName=company[:300],
+        title=title[:300],
+        companyName=company[:255],
         companyNameNorm=normalize_company(company),
         jobUrl=job_url,
+        portalUrl=urls['portal_url'],
+        directApplyUrl=urls['direct_apply_url'],
+        isEasyApply=urls['is_easy_apply'],
+        isDirectApply=urls['is_direct_apply'],
         jobDescription=_clean_description(get(raw, 'description')),
         locationRaw=js_or(get(raw, 'location'), None),
         city=city,

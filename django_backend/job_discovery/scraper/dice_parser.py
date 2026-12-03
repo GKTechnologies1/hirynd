@@ -4,7 +4,10 @@ from ..core.jscompat import js_or, js_string, js_trim, jsre, truthy
 from ..matcher.normalize_company import normalize_company
 from .job_parser import NormalizedJob, get
 from .location_parser import ParsedLocation, parse_location, state_code_from_text, state_name_from_code
-from .parser_utils import make_content_hash, normalize_employment_type, normalize_salary_period, parse_date, parse_money
+from .parser_utils import (
+    make_content_hash, normalize_employment_type, normalize_salary_period,
+    parse_date, parse_money, resolve_application_urls,
+)
 
 _USA_SUFFIX = jsre(r',\s*(USA|US|United States)\s*$', 'i')
 
@@ -33,7 +36,12 @@ def parse_dice_row(raw, source: str = 'dice') -> NormalizedJob | None:
     if get(raw, 'isExpired') is True:
         return None
 
-    job_url = js_or(get(raw, 'jobUrl'), None)
+    urls = resolve_application_urls(
+        board_url=get(raw, 'jobUrl'),
+        direct_url=get(raw, 'applyUrl'),
+        easy_apply=bool(get(raw, 'easyApply')),
+    )
+    job_url = urls['job_url']
     native_id = js_or(get(raw, 'jobId'), job_url, f'{js_string(title)}-{js_string(company)}')
     job_id = f'{source}_{js_string(native_id)}'
 
@@ -58,10 +66,14 @@ def parse_dice_row(raw, source: str = 'dice') -> NormalizedJob | None:
     return NormalizedJob(
         jobId=job_id,
         contentHash=make_content_hash(js_string(title), js_string(company), loc.city, loc.stateCode),
-        title=js_string(title)[:500],
-        companyName=js_string(company)[:300],
+        title=js_string(title)[:300],
+        companyName=js_string(company)[:255],
         companyNameNorm=normalize_company(company),
         jobUrl=job_url,
+        portalUrl=urls['portal_url'],
+        directApplyUrl=urls['direct_apply_url'],
+        isEasyApply=urls['is_easy_apply'],
+        isDirectApply=urls['is_direct_apply'],
         jobDescription=js_or(get(raw, 'description'), get(raw, 'summary'), None),
         locationRaw=js_or(get(raw, 'location'), None),
         city=loc.city,

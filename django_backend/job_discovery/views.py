@@ -132,7 +132,7 @@ def run_scraper(request):
 
     roles_data = serializer.validated_data['roles']
     sources_data = serializer.validated_data.get('sources') or [
-        'linkedin', 'indeed', 'glassdoor', 'dice'
+        'ats_direct', 'linkedin', 'indeed', 'glassdoor', 'dice'
     ]
     companies_data = serializer.validated_data.get('companies') or []
     mode = serializer.validated_data.get('mode', 'VISA_FILTERED' if companies_data else 'STANDARD')
@@ -542,6 +542,12 @@ def list_discovered_jobs(request):
     exp_filter = request.GET.get('experience') or request.GET.get('experience_level') or request.GET.get('experience_required')
     if exp_filter:
         qs = filter_jobs_by_experience(qs, exp_filter)
+
+    # Direct Company Site & Easy Apply filters
+    if request.GET.get('direct_only', '').lower() == 'true':
+        qs = qs.filter(Q(is_direct_apply=True) | (Q(direct_apply_url__isnull=False) & ~Q(direct_apply_url='')))
+    if request.GET.get('exclude_easy_apply', '').lower() == 'true':
+        qs = qs.filter(is_easy_apply=False)
 
     # Clearance and eligibility restrictions filter
     restriction = request.GET.get('restriction', '').strip()
@@ -1104,20 +1110,27 @@ def get_scraping_cost_reports(request):
     """
     from .models import ScraperCostRecord
     from django.db.models import Sum, Count
+    from django.utils.dateparse import parse_date
 
     qs = ScraperCostRecord.objects.select_related('execution', 'initiated_by', 'initiated_by__profile')
 
     date_from = request.GET.get('date_from')
     if date_from:
-        qs = qs.filter(created_at__date__gte=date_from)
+        parsed_from = parse_date(date_from)
+        if not parsed_from:
+            return Response({'error': 'Invalid date_from format. Expected YYYY-MM-DD.'}, status=status.HTTP_400_BAD_REQUEST)
+        qs = qs.filter(created_at__date__gte=parsed_from)
 
     date_to = request.GET.get('date_to')
     if date_to:
-        qs = qs.filter(created_at__date__lte=date_to)
+        parsed_to = parse_date(date_to)
+        if not parsed_to:
+            return Response({'error': 'Invalid date_to format. Expected YYYY-MM-DD.'}, status=status.HTTP_400_BAD_REQUEST)
+        qs = qs.filter(created_at__date__lte=parsed_to)
 
     portal = request.GET.get('portal')
     if portal and portal != 'all':
-        qs = qs.filter(source_portal__iexact=portal)
+        qs = qs.filter(Q(source_portal__iexact=portal) | Q(source_portal__icontains=portal))
 
     role = request.GET.get('role')
     if role and role != 'all':
@@ -1178,7 +1191,12 @@ def get_scraping_cost_reports(request):
     } for u in by_profile_raw]
 
     from .serializers import ScraperCostRecordSerializer
-    recent_records = ScraperCostRecordSerializer(qs.order_by('-created_at')[:25], many=True).data
+    recent_records = ScraperCostRecordSerializer(qs.order_by('-created_at')[:50], many=True).data
+
+    from .services.apify_reconciler import fetch_apify_cycle_summary
+    apify_billing = fetch_apify_cycle_summary(
+        force_refresh=(request.GET.get('refresh', '').lower() == 'true')
+    )
 
     return Response({
         'total_spend_usd': round(float(total_spend), 4),
@@ -1188,7 +1206,27 @@ def get_scraping_cost_reports(request):
         'by_role': by_role,
         'by_profile': by_profile,
         'recent_records': recent_records,
+        'apify_billing': apify_billing,
     })
+
+
+@api_view(['POST'])
+@permission_classes([IsApproved, IsAdmin])
+def reconcile_scraping_cost_reports(request):
+    """
+    POST /api/admin/job-scraper/cost-reports/reconcile/
+    Synchronizes ScraperCostRecord & ScraperExecution totals against settled
+    usageTotalUsd figures from Apify.
+    """
+    from .services.apify_reconciler import reconcile_apify_costs, fetch_apify_cycle_summary
+
+    execution_id = request.data.get('execution_id')
+    result = reconcile_apify_costs(execution_id=execution_id)
+    if result.get('error'):
+        return Response(result, status=status.HTTP_400_BAD_REQUEST)
+
+    result['apify_billing'] = fetch_apify_cycle_summary(force_refresh=True)
+    return Response(result)
 
 
 # ==============================================================================
@@ -1549,5 +1587,90 @@ def delete_employer_contact(request, company_id, contact_id):
 
     contact.delete()
     return Response({'status': 'success', 'message': 'Contact deleted successfully'})
+
+
+@api_view(['GET'])
+@permission_classes([IsApproved, IsAdmin])
+def get_apify_quota_status(request):
+    """
+    GET /api/admin/job-scraper/quota/
+    Returns current Apify monthly usage & remaining quota (cached for 60 seconds).
+    """
+    import requests as http_requests
+    from django.core.cache import cache
+    from .services.apify_reconciler import get_apify_token, apify_headers
+
+    cache_key = 'apify_quota_status_v1'
+    cached = cache.get(cache_key)
+    if cached is not None:
+        return Response(cached)
+
+    token = get_apify_token()
+
+    if not token:
+        payload = {
+            'configured': False,
+            'exceeded': False,
+            'monthly_limit_usd': 0.0,
+            'monthly_used_usd': 0.0,
+            'remaining_usd': 0.0,
+            'message': 'APIFY_API_TOKEN not configured; ATS Direct free scraping remains active.',
+        }
+        cache.set(cache_key, payload, 60)
+        return Response(payload)
+
+    try:
+        resp = http_requests.get(
+            'https://api.apify.com/v2/users/me/limits',
+            headers=apify_headers(token),
+            timeout=5,
+        )
+        if resp.status_code != 200:
+            payload = {
+                'configured': True,
+                'exceeded': False,
+                'monthly_limit_usd': None,
+                'monthly_used_usd': None,
+                'remaining_usd': None,
+                'error': f'Apify status HTTP {resp.status_code}',
+            }
+            cache.set(cache_key, payload, 30)
+            return Response(payload)
+
+        data = resp.json().get('data') or {}
+        limits = data.get('limits') or {}
+        current = data.get('current') or {}
+        cycle = data.get('monthlyUsageCycle') or {}
+        limit_usd = float(limits.get('maxMonthlyUsageUsd') or 0.0)
+        used_usd = float(current.get('monthlyUsageUsd') or 0.0)
+        remaining_usd = round(max(0.0, limit_usd - used_usd), 2)
+        exceeded = bool(limit_usd > 0 and used_usd >= limit_usd)
+
+        payload = {
+            'configured': True,
+            'exceeded': exceeded,
+            'monthly_limit_usd': round(limit_usd, 2),
+            'monthly_used_usd': round(used_usd, 2),
+            'remaining_usd': remaining_usd,
+            'cycle_end_at': cycle.get('endAt'),
+            'message': (
+                f'Apify monthly cap reached (${used_usd:.2f} / ${limit_usd:.2f}). Increase your plan limit or use Direct ATS scraping.'
+                if exceeded else
+                f'Apify quota healthy: ${remaining_usd:.2f} remaining of ${limit_usd:.2f}.'
+            ),
+        }
+        cache.set(cache_key, payload, 60)
+        return Response(payload)
+    except Exception as exc:
+        logger.warning(f"[JobScraper] Quota check failed: {exc}")
+        return Response({
+            'configured': True,
+            'exceeded': False,
+            'monthly_limit_usd': None,
+            'monthly_used_usd': None,
+            'remaining_usd': None,
+            'error': 'Unable to verify Apify quota right now.',
+        })
+
 
 
