@@ -168,17 +168,28 @@ def run_scraper(request):
 def list_executions(request):
     """
     GET /api/admin/job-scraper/executions/
-    Returns paginated history of scraping runs.
+    Returns paginated history of scraping runs with optional status & trigger_type filtering.
     """
     recover_stale_executions()
-    qs = ScraperExecution.objects.all().select_related('triggered_by').order_by('-started_at')
+    qs = ScraperExecution.objects.all().select_related('triggered_by').order_by('-started_at', '-created_at')
 
-    status_filter = request.GET.get('status')
-    if status_filter:
+    status_filter = (request.GET.get('status') or '').strip()
+    if status_filter and status_filter != 'all':
         qs = qs.filter(status=status_filter)
 
-    page = int(request.GET.get('page', 1))
-    page_size = min(int(request.GET.get('page_size', 20)), 100)
+    trigger_filter = (request.GET.get('trigger_type') or '').strip()
+    if trigger_filter and trigger_filter != 'all':
+        qs = qs.filter(trigger_type=trigger_filter)
+
+    try:
+        page = max(1, int(request.GET.get('page', 1)))
+    except (TypeError, ValueError):
+        page = 1
+
+    try:
+        page_size = min(max(1, int(request.GET.get('page_size', 20))), 100)
+    except (TypeError, ValueError):
+        page_size = 20
 
     paginator = Paginator(qs, page_size)
     page_obj = paginator.get_page(page)
@@ -187,7 +198,8 @@ def list_executions(request):
     return Response({
         'count': paginator.count,
         'num_pages': paginator.num_pages,
-        'current_page': page,
+        'current_page': page_obj.number,
+        'page_size': page_size,
         'results': serializer.data,
     })
 

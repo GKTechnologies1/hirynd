@@ -637,7 +637,7 @@ export const jobScraperApi = {
     mode?: 'STANDARD' | 'VISA_FILTERED';
     minimum_score?: number;
   }) => api.post('/admin/job-scraper/run/', data),
-  executions: (params?: { status?: string; page?: number; page_size?: number }) =>
+  executions: (params?: { status?: string; trigger_type?: string; page?: number; page_size?: number }) =>
     api.get('/admin/job-scraper/executions/', { params }),
   executionDetail: (id: string) => api.get(`/admin/job-scraper/executions/${id}/`),
   sessionReport: (id: string) => api.get(`/admin/job-scraper/executions/${id}/report/`),
